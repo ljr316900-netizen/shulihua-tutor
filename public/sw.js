@@ -1,11 +1,10 @@
-const CACHE_NAME = 'shulihua-tutor-v3';
+const CACHE_NAME = 'shulihua-tutor-v4';
 const PRECACHE_URLS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
   '/css/styles.css',
   '/js/math-render.js',
-  '/js/labs.js',
   '/js/student-views.js',
   '/js/teacher-views.js',
   '/js/app.js',

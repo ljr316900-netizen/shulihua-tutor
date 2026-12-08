@@ -141,10 +141,41 @@ const SCHEMA_STATEMENTS = [
     data_base64 TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS knowledge_points (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject TEXT NOT NULL,
+    chapter TEXT NOT NULL,
+    title TEXT NOT NULL,
+    importance INTEGER DEFAULT 3,
+    student_id INTEGER DEFAULT 0,
+    core_notes TEXT NOT NULL,
+    methods TEXT DEFAULT '',
+    pitfalls TEXT DEFAULT '',
+    example_qa TEXT DEFAULT '',
+    source_tag TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS mistake_summaries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL,
+    subject_filter TEXT DEFAULT 'all',
+    range_days INTEGER DEFAULT 30,
+    mistake_count INTEGER DEFAULT 0,
+    title TEXT NOT NULL,
+    summary_markdown TEXT NOT NULL,
+    weak_points_json TEXT DEFAULT '[]',
+    next_focus TEXT DEFAULT '',
+    created_by TEXT DEFAULT 'teacher',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+  )`,
   `CREATE INDEX IF NOT EXISTS idx_assign_student_date ON assignments(student_id, scheduled_date, status)`,
   `CREATE INDEX IF NOT EXISTS idx_logs_student_time ON review_logs(student_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_mistakes_student ON student_mistakes(student_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_mchats_mistake ON mistake_chats(mistake_id, id)`,
+  `CREATE INDEX IF NOT EXISTS idx_kp_subject_chapter ON knowledge_points(subject, chapter, id)`,
+  `CREATE INDEX IF NOT EXISTS idx_msum_student ON mistake_summaries(student_id, id)`,
 ];
 
 function normalizeRow(row) {

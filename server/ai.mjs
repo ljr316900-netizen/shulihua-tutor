@@ -378,6 +378,114 @@ export async function parseTeacherProblemWithAI(db, { rawText, imageBase64 }) {
   };
 }
 
+const KNOWLEDGE_EXTRACT_SCHEMA = {
+  type: 'object',
+  properties: {
+    points: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          subject: { type: 'string', enum: ['math', 'physics', 'chemistry'] },
+          chapter: { type: 'string' },
+          title: { type: 'string' },
+          importance: { type: 'integer' },
+          core_notes: { type: 'string' },
+          methods: { type: 'string' },
+          pitfalls: { type: 'string' },
+          example_qa: { type: 'string' },
+        },
+        required: ['subject', 'chapter', 'title', 'importance', 'core_notes', 'methods', 'pitfalls', 'example_qa'],
+      },
+    },
+  },
+  required: ['points'],
+};
+
+export async function extractKnowledgePointsWithAI(db, { subject, chapterHint, sourceTag, rawText, imageBase64 }) {
+  const subjectHint = subject && subject !== 'auto' ? `指定学科：${subject}` : '请根据内容自动识别学科（math/physics/chemistry）';
+  const systemInstruction = `你是资深中国高中数理化教研与一对一私教专家。老师会上传一份讲义、板书照片、试卷片段或备课笔记，请你整合并提炼出 1~6 条条理清晰、适合考前复习的核心考点 JSON（points 数组）：
+- subject：必须为 math / physics / chemistry 之一；
+- chapter：所属专题章节（如“导数与函数”、“电磁感应”、“化学平衡”）；
+- title：考点标题（8-24字）；
+- importance：重要程度 1~5 整数（5为必考高频）；
+- core_notes：核心概念、公式与定理结论（数学/物理用 $...$/$$...$$，化学用 \\ce{...}）；
+- methods：通用破题思路与解题步骤（条理分点）；
+- pitfalls：高频易错点与隐含条件避坑；
+- example_qa：一道极简代表性例题或问答（含答案要点）。内容精炼直击考点，避免冗余废话。`;
+
+  const promptParts = [subjectHint];
+  if (chapterHint) promptParts.push(`参考章节专题：${chapterHint}`);
+  if (sourceTag) promptParts.push(`资料来源：${sourceTag}`);
+  if (rawText) promptParts.push(`资料正文：\n${rawText}`);
+  promptParts.push('请提炼整合为结构化考点列表 points JSON。');
+
+  const res = await runAiInteraction(db, {
+    systemInstruction,
+    imageBase64,
+    textPrompt: promptParts.join('\n\n'),
+    schema: KNOWLEDGE_EXTRACT_SCHEMA,
+    thinkingLevel: 'minimal',
+    maxOutputTokens: 2800,
+    attemptTimeoutMs: 16000,
+    totalBudgetMs: 25500,
+  });
+
+  const points = Array.isArray(res.json?.points) ? res.json.points : [];
+  return {
+    points,
+    usedModel: res.usedModel,
+  };
+}
+
+const MISTAKE_SUMMARY_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string' },
+    weak_points: { type: 'array', items: { type: 'string' } },
+    next_focus: { type: 'string' },
+    summary_markdown: { type: 'string' },
+  },
+  required: ['title', 'weak_points', 'next_focus', 'summary_markdown'],
+};
+
+export async function summarizeMistakesWithAI(db, { student, mistakes, subjectFilter, rangeDays }) {
+  const systemInstruction = `你是资深中国高中数理化一对一私教名师。请根据学生的历史错题记录，生成一份高价值的阶段错题总结 JSON：
+- title：简明总结标题（如“高三数学·近期错题诊断与提分重点”）；
+- weak_points：提炼 2~6 个最高频的薄弱考点或错误习惯短标签（每个 4~14 字）；
+- next_focus：下次一对一上课最优先讲解的 1~3 个核心问题（直接给出可执行的讲课提纲）；
+- summary_markdown：结构清晰的复盘诊断正文，包含【错因规律诊断】、【薄弱板块拆解】、【课后巩固建议】三部分。公式用 $...$/$$...$$，化学用 \\ce{...}。`;
+
+  const recentList = (mistakes || []).slice(0, 30).map((m, idx) => {
+    const subjName = m.subject === 'physics' ? '物理' : m.subject === 'chemistry' ? '化学' : '数学';
+    const statusName = m.mastery_status === 'mastered' ? '已掌握' : m.mastery_status === 'reviewing' ? '复习中' : '待攻克';
+    return `${idx + 1}. [${subjName}][${statusName}] ${m.title} | 考点：${m.key_points || '未标'} | 错因：${m.student_cause || '未填'} | 避坑：${(m.pitfall_warning || '').slice(0, 60)}${m.teacher_comment ? ` | 师评：${m.teacher_comment}` : ''}`;
+  });
+
+  const rangeLabel = Number(rangeDays) > 0 ? `近 ${rangeDays} 天` : '全部累计';
+  const subjLabel = subjectFilter === 'math' ? '数学' : subjectFilter === 'physics' ? '物理' : subjectFilter === 'chemistry' ? '化学' : '数理化全科';
+
+  const textPrompt = `学生：${student?.name || ''}（${student?.grade || '高中'}）
+筛选范围：${rangeLabel} | 学科：${subjLabel} | 共 ${mistakes.length} 道错题
+【错题明细（最新最多30道）】
+${recentList.join('\n')}`;
+
+  const res = await runAiInteraction(db, {
+    systemInstruction,
+    textPrompt,
+    schema: MISTAKE_SUMMARY_SCHEMA,
+    thinkingLevel: 'minimal',
+    maxOutputTokens: 2200,
+    attemptTimeoutMs: 16000,
+    totalBudgetMs: 25500,
+  });
+
+  return {
+    parsed: res.json,
+    usedModel: res.usedModel,
+  };
+}
+
 export async function testAiConnection(db) {
   const start = Date.now();
   const res = await runAiInteraction(db, {
