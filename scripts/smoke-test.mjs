@@ -96,7 +96,7 @@ async function run() {
     const setRes = await fetch(`${BASE}/api/teacher/settings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-teacher-pin': '8888' },
-      body: JSON.stringify({ aiProvider: 'gemini', aiModel: 'gemini-3.5-flash-lite', aiApiKey: liveKey }),
+      body: JSON.stringify({ aiProvider: 'gemini', aiModel: 'gemini-3.5-flash', aiApiKey: liveKey }),
     });
     assert.equal(setRes.status, 200);
 

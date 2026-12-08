@@ -1371,7 +1371,7 @@ function renderTeacherSettings(main, ctx) {
           </div>
           <div class="field">
             <label>模型名称</label>
-            <input type="text" id="set-ai-model" value="${escapeHtml(s.aiModel || 'gemini-3.5-flash-lite')}" />
+            <input type="text" id="set-ai-model" value="${escapeHtml(s.aiModel || 'gemini-3.5-flash')}" />
           </div>
         </div>
         <div class="field" id="set-baseurl-wrap" style="display:${s.aiProvider === 'openai_compat' ? 'block' : 'none'};">

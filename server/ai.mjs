@@ -2,10 +2,14 @@ import { GoogleGenAI } from '@google/genai';
 import { getSetting } from './db.mjs';
 
 const GEMINI_FALLBACK_CHAIN = [
+  'gemini-3.5-flash',
+  'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
+  'gemini-3.8-flash',
   'gemini-4-hydrogen',
 ];
+const MODELS_REQUIRING_LOW_THINKING = new Set(['gemini-3.8-flash', 'gemini-4-hydrogen']);
 
 function parseDataUrl(dataUrl) {
   if (!dataUrl || typeof dataUrl !== 'string') return null;
@@ -60,7 +64,7 @@ async function getAiSettings(db) {
   return {
     apiKey: String(map.ai_api_key || process.env.GEMINI_API_KEY || '').trim(),
     provider: String(map.ai_provider || 'gemini').trim(),
-    model: String(map.ai_model || 'gemini-3.5-flash-lite').trim(),
+    model: String(map.ai_model || 'gemini-3.5-flash').trim(),
     baseUrl: String(map.ai_base_url || 'https://api.openai.com/v1').trim().replace(/\/+$/, ''),
   };
 }
@@ -137,7 +141,7 @@ export async function runAiInteraction(
     };
   }
 
-  const configuredModel = aiCfg.model || 'gemini-3.5-flash-lite';
+  const configuredModel = aiCfg.model || 'gemini-3.5-flash';
   const candidates = [configuredModel, ...GEMINI_FALLBACK_CHAIN].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
 
   const contentParts = [];
@@ -162,7 +166,7 @@ export async function runAiInteraction(
 
     try {
       const effectiveThinking =
-        model === 'gemini-4-hydrogen' && thinkingLevel === 'minimal' ? 'low' : thinkingLevel;
+        MODELS_REQUIRING_LOW_THINKING.has(model) && thinkingLevel === 'minimal' ? 'low' : thinkingLevel;
       const params = {
         model,
         input: [{ type: 'user_input', content: contentParts }],

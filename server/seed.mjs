@@ -10,14 +10,14 @@ export async function seedIfEmpty(db) {
   if (!(await getSetting(db, 'ai_provider'))) {
     await setSetting(db, 'ai_provider', 'gemini');
     if ((await getSetting(db, 'ai_model')) === 'gpt-4o-mini') {
-      await setSetting(db, 'ai_model', process.env.AI_MODEL || 'gemini-3.5-flash-lite');
+      await setSetting(db, 'ai_model', process.env.AI_MODEL || 'gemini-3.5-flash');
     }
   }
   if (!(await getSetting(db, 'ai_base_url'))) {
     await setSetting(db, 'ai_base_url', 'https://api.openai.com/v1');
   }
   if (!(await getSetting(db, 'ai_model'))) {
-    await setSetting(db, 'ai_model', process.env.AI_MODEL || 'gemini-3.5-flash-lite');
+    await setSetting(db, 'ai_model', process.env.AI_MODEL || 'gemini-3.5-flash');
   }
   if (!(await getSetting(db, 'daily_ai_limit'))) {
     await setSetting(db, 'daily_ai_limit', process.env.DAILY_AI_LIMIT || '15');

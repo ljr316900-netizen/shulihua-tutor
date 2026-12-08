@@ -1,4 +1,4 @@
-const CACHE_NAME = 'shulihua-tutor-v4';
+const CACHE_NAME = 'shulihua-tutor-v5';
 const PRECACHE_URLS = [
   '/',
   '/index.html',

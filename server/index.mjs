@@ -800,7 +800,7 @@ export async function handleHttpRequest(req, res) {
             storageMode: db.mode,
             aiProvider: await getSetting(db, 'ai_provider', 'gemini'),
             aiBaseUrl: await getSetting(db, 'ai_base_url', 'https://api.openai.com/v1'),
-            aiModel: await getSetting(db, 'ai_model', 'gemini-3.5-flash-lite'),
+            aiModel: await getSetting(db, 'ai_model', 'gemini-3.5-flash'),
             dailyAiLimit: Number(await getSetting(db, 'daily_ai_limit', '15')),
             hasAiKey: Boolean(aiKey),
             maskedAiKey: maskApiKey(aiKey),
