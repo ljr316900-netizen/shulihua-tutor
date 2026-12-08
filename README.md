@@ -23,8 +23,10 @@
 ├── docs/
 │   ├── 01-产品设计说明书(PRD).md        # 完整产品设计理念、竞品拆解与教师SOP
 │   ├── 02-手机桌面安装与免上架分发指南.md # 手机放桌面 + 桌面小组件 + 外网连接方案
-│   └── 03-免费海外云服务器24小时部署保姆级教程.md # ClawCloud/Zeabur 免费24小时上线+学生免梯子指南
+│   ├── 03-免费海外云服务器24小时部署保姆级教程.md # ClawCloud/Zeabur 部署指南
+│   └── 04-Render+Turso永久0元免信用卡部署教程.md # 永久0元免信用卡 Render+Turso 保姆级指南
 ├── Dockerfile                           # 云端容器一键构建配置
+├── render.yaml                          # Render 一键蓝图部署配置
 ├── widgets/
 │   └── ios-scriptable-widget.js        # iOS Scriptable 真·桌面小组件脚本源码
 ├── server/                             # Node.js 后端 + SQLite 数据库 + 高考种子题库

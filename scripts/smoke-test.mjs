@@ -41,7 +41,7 @@ async function run() {
 
   const child = spawn(process.execPath, ['--no-warnings', 'server/index.mjs'], {
     cwd: rootDir,
-    env: { ...process.env, PORT: String(TEST_PORT), DB_PATH: TEMP_DB },
+    env: { ...process.env, PORT: String(TEST_PORT), DB_PATH: TEMP_DB, SAVE_MEDIA_IN_DB: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -76,6 +76,7 @@ async function run() {
     const healthRes = await (await fetch(`${BASE}/api/health`)).json();
     assert.equal(healthRes.ok, true);
     assert.equal(healthRes.status, 'healthy');
+    assert.equal(healthRes.storageMode, 'local');
 
     const sysRes = await (await fetch(`${BASE}/api/system-info`)).json();
     assert.equal(sysRes.ok, true);
@@ -134,7 +135,12 @@ async function run() {
     assert.ok(m.detailed_solution.length > 10, 'detailed_solution missing');
     assert.ok(m.variant1?.stem && m.variant1?.answer && m.variant1?.solution, 'variant1 incomplete');
     assert.ok(m.variant2?.stem && m.variant2?.answer && m.variant2?.solution, 'variant2 incomplete');
-    console.log('AI mistake analysis ok:', m.title, '| model:', analyzeJson.usedModel);
+    assert.ok(m.source_image.startsWith('/uploads/'), 'Expected /uploads/ path for source_image');
+    const dbMediaRes = await fetch(`${BASE}${m.source_image}`);
+    assert.equal(dbMediaRes.status, 200, 'Expected DB-backed /uploads/ media file to return 200');
+    const mediaBuf = Buffer.from(await dbMediaRes.arrayBuffer());
+    assert.deepEqual([...mediaBuf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], 'DB media PNG header mismatch');
+    console.log('AI mistake analysis + DB media persistence ok:', m.title, '| model:', analyzeJson.usedModel);
 
     // 7. Variant checkoff -> mastery_status becomes 'mastered' after both
     await fetch(`${BASE}/api/student/S01/mistakes/${m.id}/variant-status`, {

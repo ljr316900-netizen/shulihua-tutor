@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@google/genai": "^3.8.0",
+    "@libsql/client": "^0.18.0",
     "katex": "^0.16.11",
     "qrcode": "^1.5.4"
   }

@@ -50,9 +50,9 @@ export function maskApiKey(key) {
 }
 
 async function callOpenAICompat(db, { systemInstruction, imageBase64, textPrompt }) {
-  const apiKey = getSetting(db, 'ai_api_key', '');
-  const baseUrl = getSetting(db, 'ai_base_url', 'https://api.openai.com/v1').replace(/\/+$/, '');
-  const model = getSetting(db, 'ai_model', 'gpt-4o-mini');
+  const apiKey = await getSetting(db, 'ai_api_key', '');
+  const baseUrl = (await getSetting(db, 'ai_base_url', 'https://api.openai.com/v1')).replace(/\/+$/, '');
+  const model = await getSetting(db, 'ai_model', 'gpt-4o-mini');
 
   const userContent = [];
   if (textPrompt) userContent.push({ type: 'text', text: textPrompt });
@@ -88,12 +88,12 @@ async function callOpenAICompat(db, { systemInstruction, imageBase64, textPrompt
 }
 
 export async function runAiInteraction(db, { systemInstruction, imageBase64, textPrompt, schema }) {
-  const apiKey = getSetting(db, 'ai_api_key', '') || process.env.GEMINI_API_KEY || '';
+  const apiKey = (await getSetting(db, 'ai_api_key', '')) || process.env.GEMINI_API_KEY || '';
   if (!apiKey) {
     throw new Error('尚未配置 AI API 密钥，请联系老师在【设置与备份】中填写。');
   }
 
-  const provider = getSetting(db, 'ai_provider', 'gemini');
+  const provider = await getSetting(db, 'ai_provider', 'gemini');
   if (provider === 'openai_compat') {
     const res = await callOpenAICompat(db, { systemInstruction, imageBase64, textPrompt });
     return {
@@ -102,7 +102,7 @@ export async function runAiInteraction(db, { systemInstruction, imageBase64, tex
     };
   }
 
-  const configuredModel = getSetting(db, 'ai_model', 'gemini-3.5-flash-lite') || 'gemini-3.5-flash-lite';
+  const configuredModel = (await getSetting(db, 'ai_model', 'gemini-3.5-flash-lite')) || 'gemini-3.5-flash-lite';
   const candidates = [configuredModel, ...GEMINI_FALLBACK_CHAIN].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
 
   const contentParts = [];

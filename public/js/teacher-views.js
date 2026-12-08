@@ -11,7 +11,7 @@ export function renderTeacherShell(appRoot, ctx) {
           <img src="/icons/icon-192.png" alt="Logo" />
           <div>
             <div class="brand-title">${escapeHtml(overview.studioName)} · 教师督学工作台</div>
-            <div class="brand-sub">共 ${overview.students.length} 名学生 · ${overview.problems.length} 道母题 · ${overview.cards.length} 张排雷卡</div>
+            <div class="brand-sub">共 ${overview.students.length} 名学生 · ${overview.problems.length} 道母题 · ${overview.storageMode === 'turso' ? '☁️ 云端 Turso 持久化' : '💾 本地 SQLite'}</div>
           </div>
         </div>
         <div class="topbar-actions">
@@ -975,8 +975,13 @@ function renderTeacherSettings(main, ctx) {
       </div>
 
       <div class="card">
-        <h3 style="margin:0 0 10px;">💾 数据导出备份与一键恢复</h3>
-        <p style="font-size:13px;color:var(--ink-muted);">你的所有题目、学生档案、AI 错题档案和打卡记录全部保存在本地 <code>data/tutor.sqlite</code>，建议每周点击导出一次 JSON 备份防丢失。</p>
+        <h3 style="margin:0 0 10px;">💾 数据存储状态与备份恢复</h3>
+        <div style="margin-bottom:10px;">
+          <span class="badge ${st.storageMode === 'turso' ? 'badge-success' : 'badge-neutral'}">
+            ${st.storageMode === 'turso' ? '☁️ 云端 Turso 持久化已激活（重启不丢数据）' : '💾 当前运行在本地 SQLite（data/tutor.sqlite）'}
+          </span>
+        </div>
+        <p style="font-size:13px;color:var(--ink-muted);">建议每周导出一次 JSON 备份，也可用来把本地录好的学生与题库一键迁移到云端。</p>
         <button class="btn btn-primary btn-block" id="btn-export-json" style="margin-bottom:12px;">⬇️ 导出全量 JSON 备份文件</button>
         <div class="field">
           <label>从备份 JSON 文件恢复数据</label>

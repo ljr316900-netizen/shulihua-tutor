@@ -1,29 +1,29 @@
 import { getSetting, localDateStr, localDateTimeStr, setSetting } from './db.mjs';
 
-export function seedIfEmpty(db) {
-  if (!getSetting(db, 'teacher_pin')) {
-    setSetting(db, 'teacher_pin', process.env.TEACHER_PIN || '8888');
+export async function seedIfEmpty(db) {
+  if (!(await getSetting(db, 'teacher_pin'))) {
+    await setSetting(db, 'teacher_pin', process.env.TEACHER_PIN || '8888');
   }
-  if (!getSetting(db, 'studio_name')) {
-    setSetting(db, 'studio_name', process.env.STUDIO_NAME || '数理化私教冲刺中心');
+  if (!(await getSetting(db, 'studio_name'))) {
+    await setSetting(db, 'studio_name', process.env.STUDIO_NAME || '数理化私教冲刺中心');
   }
-  if (!getSetting(db, 'ai_provider')) {
-    setSetting(db, 'ai_provider', 'gemini');
-    if (getSetting(db, 'ai_model') === 'gpt-4o-mini') {
-      setSetting(db, 'ai_model', process.env.AI_MODEL || 'gemini-3.5-flash-lite');
+  if (!(await getSetting(db, 'ai_provider'))) {
+    await setSetting(db, 'ai_provider', 'gemini');
+    if ((await getSetting(db, 'ai_model')) === 'gpt-4o-mini') {
+      await setSetting(db, 'ai_model', process.env.AI_MODEL || 'gemini-3.5-flash-lite');
     }
   }
-  if (!getSetting(db, 'ai_base_url')) {
-    setSetting(db, 'ai_base_url', 'https://api.openai.com/v1');
+  if (!(await getSetting(db, 'ai_base_url'))) {
+    await setSetting(db, 'ai_base_url', 'https://api.openai.com/v1');
   }
-  if (!getSetting(db, 'ai_model')) {
-    setSetting(db, 'ai_model', process.env.AI_MODEL || 'gemini-3.5-flash-lite');
+  if (!(await getSetting(db, 'ai_model'))) {
+    await setSetting(db, 'ai_model', process.env.AI_MODEL || 'gemini-3.5-flash-lite');
   }
-  if (!getSetting(db, 'daily_ai_limit')) {
-    setSetting(db, 'daily_ai_limit', process.env.DAILY_AI_LIMIT || '15');
+  if (!(await getSetting(db, 'daily_ai_limit'))) {
+    await setSetting(db, 'daily_ai_limit', process.env.DAILY_AI_LIMIT || '15');
   }
 
-  const count = db.prepare('SELECT COUNT(*) AS cnt FROM problems').get().cnt;
+  const count = (await db.get('SELECT COUNT(*) AS cnt FROM problems')).cnt;
   if (count > 0) return;
 
   const now = localDateTimeStr();
@@ -35,11 +35,11 @@ export function seedIfEmpty(db) {
   const nextLesson1 = `${localDateStr(3)} 19:00`;
   const nextLesson2 = `${localDateStr(4)} 15:30`;
 
-  const insertStudent = db.prepare(`
+  const studentSql = `
     INSERT INTO students (code, name, grade, subjects, target_score, next_lesson_at, teacher_note, streak_days, last_checkin_date, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const s1 = insertStudent.run(
+  `;
+  const s1 = (await db.run(studentSql, [
     'S01',
     '林知夏',
     '高三一轮冲刺',
@@ -49,10 +49,10 @@ export function seedIfEmpty(db) {
     '知夏：本周重点盯死【导数同构】和【磁场相切临界】的隐含条件，做大题前先在草稿纸上划出定义域与受力方向，不要直接跳算！',
     4,
     yesterday,
-    now
-  ).lastInsertRowid;
+    now,
+  ])).lastInsertRowid;
 
-  const s2 = insertStudent.run(
+  const s2 = (await db.run(studentSql, [
     'S02',
     '周子昂',
     '高二物化拔高',
@@ -62,10 +62,10 @@ export function seedIfEmpty(db) {
     '子昂：计算准确率有进步，但化学平衡 v-t 图像“断点 vs 连续跳变”和物理传送带共速突变容易漏讨论，每天刷 5 分钟排雷卡！',
     2,
     yesterday,
-    now
-  ).lastInsertRowid;
+    now,
+  ])).lastInsertRowid;
 
-  insertStudent.run(
+  await db.run(studentSql, [
     'S03',
     '陈思远',
     '高一数理化衔接',
@@ -75,13 +75,13 @@ export function seedIfEmpty(db) {
     '思远：遇到不会的题拍照传到【AI错题】，先看方法总结再把两道相似例题做完！',
     1,
     yesterday,
-    now
-  );
+    now,
+  ]);
 
-  const insertProblem = db.prepare(`
+  const problemSql = `
     INSERT INTO problems (subject, grade_tag, model_name, title, difficulty, stem, stem_image, hint1, hint2, solution, solution_image, audio_url, answer_check, pitfalls, lab_link, created_at)
     VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, '', '', ?, ?, ?, ?)
-  `);
+  `;
 
   const problems = [
     // 数学 3 道
@@ -217,17 +217,17 @@ export function seedIfEmpty(db) {
 
   const problemIds = [];
   for (const p of problems) {
-    const res = insertProblem.run(
+    const res = await db.run(problemSql, [
       p.subject, p.grade_tag, p.model_name, p.title, p.difficulty,
-      p.stem, p.hint1, p.hint2, p.solution, p.answer_check, p.pitfalls, p.lab_link, now
-    );
+      p.stem, p.hint1, p.hint2, p.solution, p.answer_check, p.pitfalls, p.lab_link, now,
+    ]);
     problemIds.push(Number(res.lastInsertRowid));
   }
 
-  const insertCard = db.prepare(`
+  const cardSql = `
     INSERT INTO cards (subject, card_type, category, front, is_true, back_conclusion, precondition, trap_example, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  `;
 
   const cards = [
     // 数学 5 张（真伪排雷 + 二级结论）
@@ -357,54 +357,56 @@ export function seedIfEmpty(db) {
 
   const cardIds = [];
   for (const c of cards) {
-    const res = insertCard.run(
+    const res = await db.run(cardSql, [
       c.subject, c.card_type, c.category, c.front, c.is_true,
-      c.back_conclusion, c.precondition, c.trap_example, now
-    );
+      c.back_conclusion, c.precondition, c.trap_example, now,
+    ]);
     cardIds.push(Number(res.lastInsertRowid));
   }
 
-  const insertAssign = db.prepare(`
+  const assignSql = `
     INSERT INTO assignments (student_id, item_type, item_id, scheduled_date, status, mastery, hints_used, error_tags, student_note, scratch_image, teacher_feedback, next_review_date, interval_days, completed_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
-  `);
+  `;
 
-  const insertLog = db.prepare(`
+  const logSql = `
     INSERT INTO review_logs (student_id, item_type, item_id, mastery, hints_used, error_tags, scratch_image, teacher_feedback, created_at)
     VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)
-  `);
+  `;
 
-  // S01 今日微任务：2道母题 + 3张排雷卡 + 未来2天排期 + 历史日志（供周报展示）
-  insertAssign.run(s1, 'problem', problemIds[0], today, 'pending', '', 0, '[]', '', '', '', 1, '');
-  insertAssign.run(s1, 'problem', problemIds[3], today, 'pending', '', 0, '[]', '', '', '', 1, '');
-  insertAssign.run(s1, 'card', cardIds[0], today, 'pending', '', 0, '[]', '', '', '', 1, '');
-  insertAssign.run(s1, 'card', cardIds[5], today, 'pending', '', 0, '[]', '', '', '', 1, '');
-  insertAssign.run(s1, 'card', cardIds[10], today, 'pending', '', 0, '[]', '', '', '', 1, '');
+  const assignRows = [
+    [s1, 'problem', problemIds[0], today, 'pending', '', 0, '[]', '', '', '', 1, ''],
+    [s1, 'problem', problemIds[3], today, 'pending', '', 0, '[]', '', '', '', 1, ''],
+    [s1, 'card', cardIds[0], today, 'pending', '', 0, '[]', '', '', '', 1, ''],
+    [s1, 'card', cardIds[5], today, 'pending', '', 0, '[]', '', '', '', 1, ''],
+    [s1, 'card', cardIds[10], today, 'pending', '', 0, '[]', '', '', '', 1, ''],
+    [s1, 'problem', problemIds[6], tomorrow, 'pending', '', 0, '[]', '', '', '', 1, ''],
+    [s1, 'card', cardIds[1], tomorrow, 'pending', '', 0, '[]', '', '', '', 1, ''],
+    [s1, 'problem', problemIds[2], twoDaysLater, 'pending', '', 0, '[]', '', '', '', 1, ''],
+    [s1, 'problem', problemIds[1], twoDaysAgo, 'done', 'medium', 1, '["公式前提用错"]', '点差法算斜率很快，差点忘了验证判别式', '不错！记住中点在椭圆内就能直接过，双曲线必须联立算Δ>0。', today, 2, `${twoDaysAgo} 20:15:00`],
+    [s1, 'problem', problemIds[4], yesterday, 'done', 'easy', 0, '[]', '共速后摩擦力突变为0这步画受力分析很清晰', '思路非常规范，下节课直接挑战斜面传送带！', localDateStr(3), 4, `${yesterday} 21:05:00`],
+    [s1, 'card', cardIds[3], yesterday, 'done', 'easy', 0, '[]', '', '', localDateStr(3), 4, `${yesterday} 21:10:00`],
+    [s1, 'card', cardIds[6], twoDaysAgo, 'done', 'hard', 0, '["概念混淆"]', '子弹打木块机械能不守恒老记混', '', yesterday, 1, `${twoDaysAgo} 20:25:00`],
+    [s2, 'problem', problemIds[6], today, 'pending', '', 0, '[]', '', '', '', 1, ''],
+    [s2, 'problem', problemIds[4], today, 'pending', '', 0, '[]', '', '', '', 1, ''],
+    [s2, 'card', cardIds[8], today, 'pending', '', 0, '[]', '', '', '', 1, ''],
+    [s2, 'card', cardIds[13], today, 'pending', '', 0, '[]', '', '', '', 1, ''],
+    [s2, 'problem', problemIds[7], tomorrow, 'pending', '', 0, '[]', '', '', '', 1, ''],
+  ];
+  for (const row of assignRows) {
+    await db.run(assignSql, row);
+  }
 
-  // 明天、后天预排任务
-  insertAssign.run(s1, 'problem', problemIds[6], tomorrow, 'pending', '', 0, '[]', '', '', '', 1, '');
-  insertAssign.run(s1, 'card', cardIds[1], tomorrow, 'pending', '', 0, '[]', '', '', '', 1, '');
-  insertAssign.run(s1, 'problem', problemIds[2], twoDaysLater, 'pending', '', 0, '[]', '', '', '', 1, '');
-
-  // S01 近期已完成记录（含1条今日到期需复盘的艾宾浩斯任务）
-  insertAssign.run(s1, 'problem', problemIds[1], twoDaysAgo, 'done', 'medium', 1, '["公式前提用错"]', '点差法算斜率很快，差点忘了验证判别式', '不错！记住中点在椭圆内就能直接过，双曲线必须联立算Δ>0。', today, 2, `${twoDaysAgo} 20:15:00`);
-  insertAssign.run(s1, 'problem', problemIds[4], yesterday, 'done', 'easy', 0, '[]', '共速后摩擦力突变为0这步画受力分析很清晰', '思路非常规范，下节课直接挑战斜面传送带！', localDateStr(3), 4, `${yesterday} 21:05:00`);
-  insertAssign.run(s1, 'card', cardIds[3], yesterday, 'done', 'easy', 0, '[]', '', '', localDateStr(3), 4, `${yesterday} 21:10:00`);
-  insertAssign.run(s1, 'card', cardIds[6], twoDaysAgo, 'done', 'hard', 0, '["概念混淆"]', '子弹打木块机械能不守恒老记混', '', yesterday, 1, `${twoDaysAgo} 20:25:00`);
-
-  insertLog.run(s1, 'problem', problemIds[1], 'medium', 1, '["公式前提用错"]', '不错！记住中点在椭圆内就能直接过，双曲线必须联立算Δ>0。', `${twoDaysAgo} 20:15:00`);
-  insertLog.run(s1, 'card', cardIds[6], 'hard', 0, '["概念混淆"]', '', `${twoDaysAgo} 20:25:00`);
-  insertLog.run(s1, 'problem', problemIds[4], 'easy', 0, '[]', '思路非常规范，下节课直接挑战斜面传送带！', `${yesterday} 21:05:00`);
-  insertLog.run(s1, 'card', cardIds[3], 'easy', 0, '[]', '', `${yesterday} 21:10:00`);
-  insertLog.run(s1, 'card', cardIds[11], 'medium', 0, '["审题漏隐含条件"]', '', `${localDateStr(-3)} 19:40:00`);
-
-  // S02 今日微任务与历史记录
-  insertAssign.run(s2, 'problem', problemIds[6], today, 'pending', '', 0, '[]', '', '', '', 1, '');
-  insertAssign.run(s2, 'problem', problemIds[4], today, 'pending', '', 0, '[]', '', '', '', 1, '');
-  insertAssign.run(s2, 'card', cardIds[8], today, 'pending', '', 0, '[]', '', '', '', 1, '');
-  insertAssign.run(s2, 'card', cardIds[13], today, 'pending', '', 0, '[]', '', '', '', 1, '');
-  insertAssign.run(s2, 'problem', problemIds[7], tomorrow, 'pending', '', 0, '[]', '', '', '', 1, '');
-
-  insertLog.run(s2, 'problem', problemIds[5], 'medium', 2, '["计算与符号失误"]', '内阻 r 记得加进分母！', `${yesterday} 20:00:00`);
-  insertLog.run(s2, 'card', cardIds[10], 'easy', 0, '[]', '', `${yesterday} 20:12:00`);
+  const logRows = [
+    [s1, 'problem', problemIds[1], 'medium', 1, '["公式前提用错"]', '不错！记住中点在椭圆内就能直接过，双曲线必须联立算Δ>0。', `${twoDaysAgo} 20:15:00`],
+    [s1, 'card', cardIds[6], 'hard', 0, '["概念混淆"]', '', `${twoDaysAgo} 20:25:00`],
+    [s1, 'problem', problemIds[4], 'easy', 0, '[]', '思路非常规范，下节课直接挑战斜面传送带！', `${yesterday} 21:05:00`],
+    [s1, 'card', cardIds[3], 'easy', 0, '[]', '', `${yesterday} 21:10:00`],
+    [s1, 'card', cardIds[11], 'medium', 0, '["审题漏隐含条件"]', '', `${localDateStr(-3)} 19:40:00`],
+    [s2, 'problem', problemIds[5], 'medium', 2, '["计算与符号失误"]', '内阻 r 记得加进分母！', `${yesterday} 20:00:00`],
+    [s2, 'card', cardIds[10], 'easy', 0, '[]', '', `${yesterday} 20:12:00`],
+  ];
+  for (const row of logRows) {
+    await db.run(logSql, row);
+  }
 }
