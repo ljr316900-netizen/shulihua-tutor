@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node --no-warnings server/index.mjs",
+    "build": "node scripts/build-static.mjs",
     "icons": "node scripts/gen-icons.mjs",
     "test": "node --no-warnings scripts/smoke-test.mjs"
   },

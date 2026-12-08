@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createClient } from '@libsql/client/web';
 
@@ -10,8 +9,6 @@ export const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
   : path.join(ROOT_DIR, 'data');
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
-
-fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 export function localDateStr(offsetDays = 0, baseDate = new Date()) {
   const d = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + offsetDays);
@@ -156,90 +153,101 @@ function normalizeRow(row) {
 }
 
 let _db = null;
+let _initPromise = null;
 
 export async function initDb(dbPath = process.env.DB_PATH || path.join(DATA_DIR, 'tutor.sqlite')) {
   if (_db) return _db;
+  if (_initPromise) return _initPromise;
 
-  const tursoUrlRaw = String(process.env.TURSO_DATABASE_URL || '').trim();
-  if (tursoUrlRaw) {
-    const url = tursoUrlRaw.replace(/^libsql:\/\//i, 'https://');
-    const authToken = String(process.env.TURSO_AUTH_TOKEN || '').trim();
-    const client = createClient({ url, authToken });
+  _initPromise = (async () => {
+    const tursoUrlRaw = String(process.env.TURSO_DATABASE_URL || '').trim();
+    if (tursoUrlRaw) {
+      const url = tursoUrlRaw.replace(/^libsql:\/\//i, 'https://');
+      const authToken = String(process.env.TURSO_AUTH_TOKEN || '').trim();
+      const client = createClient({ url, authToken });
+
+      const wrapper = {
+        mode: 'turso',
+        async exec(sql) {
+          const stmts = sql
+            .split(';')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          for (const s of stmts) {
+            await client.execute(s);
+          }
+        },
+        async get(sql, params = []) {
+          const res = await client.execute({ sql, args: params });
+          return res.rows[0] ? normalizeRow(res.rows[0]) : null;
+        },
+        async all(sql, params = []) {
+          const res = await client.execute({ sql, args: params });
+          return res.rows.map(normalizeRow);
+        },
+        async run(sql, params = []) {
+          const res = await client.execute({ sql, args: params });
+          return {
+            changes: Number(res.rowsAffected || 0),
+            lastInsertRowid: res.lastInsertRowid !== undefined ? Number(res.lastInsertRowid) : 0,
+          };
+        },
+        close() {
+          if (typeof client.close === 'function') client.close();
+        },
+      };
+
+      await wrapper.exec('PRAGMA foreign_keys = ON;');
+      for (const stmt of SCHEMA_STATEMENTS) {
+        await client.execute(stmt);
+      }
+      _db = wrapper;
+      return _db;
+    }
+
+    // Local SQLite via Node 24 built-in node:sqlite (lazy-loaded so Turso works on Node 20/22)
+    const { DatabaseSync } = await import('node:sqlite');
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const sqlite = new DatabaseSync(dbPath);
+    sqlite.exec('PRAGMA journal_mode = WAL;');
+    sqlite.exec('PRAGMA foreign_keys = ON;');
+    for (const stmt of SCHEMA_STATEMENTS) {
+      sqlite.exec(stmt);
+    }
 
     const wrapper = {
-      mode: 'turso',
+      mode: 'local',
       async exec(sql) {
-        const stmts = sql
-          .split(';')
-          .map((s) => s.trim())
-          .filter(Boolean);
-        for (const s of stmts) {
-          await client.execute(s);
-        }
+        sqlite.exec(sql);
       },
       async get(sql, params = []) {
-        const res = await client.execute({ sql, args: params });
-        return res.rows[0] ? normalizeRow(res.rows[0]) : null;
+        const row = sqlite.prepare(sql).get(...params);
+        return row ? normalizeRow(row) : null;
       },
       async all(sql, params = []) {
-        const res = await client.execute({ sql, args: params });
-        return res.rows.map(normalizeRow);
+        return sqlite.prepare(sql).all(...params).map(normalizeRow);
       },
       async run(sql, params = []) {
-        const res = await client.execute({ sql, args: params });
+        const res = sqlite.prepare(sql).run(...params);
         return {
-          changes: Number(res.rowsAffected || 0),
+          changes: Number(res.changes || 0),
           lastInsertRowid: res.lastInsertRowid !== undefined ? Number(res.lastInsertRowid) : 0,
         };
       },
       close() {
-        if (typeof client.close === 'function') client.close();
+        sqlite.close();
       },
     };
 
-    await wrapper.exec('PRAGMA foreign_keys = ON;');
-    for (const stmt of SCHEMA_STATEMENTS) {
-      await client.execute(stmt);
-    }
     _db = wrapper;
     return _db;
-  }
+  })().catch((err) => {
+    _initPromise = null;
+    throw err;
+  });
 
-  // Local SQLite via Node 24 built-in node:sqlite
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-  const sqlite = new DatabaseSync(dbPath);
-  sqlite.exec('PRAGMA journal_mode = WAL;');
-  sqlite.exec('PRAGMA foreign_keys = ON;');
-  for (const stmt of SCHEMA_STATEMENTS) {
-    sqlite.exec(stmt);
-  }
-
-  const wrapper = {
-    mode: 'local',
-    async exec(sql) {
-      sqlite.exec(sql);
-    },
-    async get(sql, params = []) {
-      const row = sqlite.prepare(sql).get(...params);
-      return row ? normalizeRow(row) : null;
-    },
-    async all(sql, params = []) {
-      return sqlite.prepare(sql).all(...params).map(normalizeRow);
-    },
-    async run(sql, params = []) {
-      const res = sqlite.prepare(sql).run(...params);
-      return {
-        changes: Number(res.changes || 0),
-        lastInsertRowid: res.lastInsertRowid !== undefined ? Number(res.lastInsertRowid) : 0,
-      };
-    },
-    close() {
-      sqlite.close();
-    },
-  };
-
-  _db = wrapper;
-  return _db;
+  return _initPromise;
 }
 
 export async function getSetting(db, key, fallback = '') {

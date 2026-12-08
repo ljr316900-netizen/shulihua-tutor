@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import {
   getSetting,
@@ -50,6 +51,22 @@ const MIME_TYPES = {
 };
 
 let db;
+let _readyPromise = null;
+
+export async function ensureReady() {
+  if (db) return db;
+  if (_readyPromise) return _readyPromise;
+  _readyPromise = (async () => {
+    const initialized = await initDb();
+    await seedIfEmpty(initialized);
+    db = initialized;
+    return db;
+  })().catch((err) => {
+    _readyPromise = null;
+    throw err;
+  });
+  return _readyPromise;
+}
 
 function getLanIps() {
   const nets = os.networkInterfaces();
@@ -86,6 +103,17 @@ function sendError(res, status, message) {
 }
 
 async function readBody(req, maxBytes = 15 * 1024 * 1024) {
+  if (Buffer.isBuffer(req._rawBodyBuffer)) {
+    if (req._rawBodyBuffer.length > maxBytes) {
+      throw new Error('请求体积过大（超过15MB上限）');
+    }
+    if (!req._rawBodyBuffer.length) return {};
+    try {
+      return JSON.parse(req._rawBodyBuffer.toString('utf8'));
+    } catch {
+      throw new Error('JSON 格式无效');
+    }
+  }
   return new Promise((resolve, reject) => {
     let total = 0;
     const chunks = [];
@@ -443,8 +471,9 @@ async function buildReportData(studentId, days = 7) {
   };
 }
 
-const server = http.createServer(async (req, res) => {
+export async function handleHttpRequest(req, res) {
   try {
+    await ensureReady();
     const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const pathname = decodeURIComponent(parsedUrl.pathname);
 
@@ -506,7 +535,7 @@ const server = http.createServer(async (req, res) => {
 
       const envPublicUrl = String(process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
       const fwdHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-      const fwdProto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+      const fwdProto = String(req.headers['x-forwarded-proto'] || req._protocol || 'http').split(',')[0].trim();
       const hostNameOnly = fwdHost.split(':')[0].toLowerCase();
       const isPrivateOrLocal =
         !hostNameOnly ||
@@ -1118,11 +1147,12 @@ const server = http.createServer(async (req, res) => {
     console.error('[Server Error]', err);
     sendError(res, 500, err.message || '服务器内部错误');
   }
-});
+}
+
+const server = http.createServer(handleHttpRequest);
 
 async function boot() {
-  db = await initDb();
-  await seedIfEmpty(db);
+  await ensureReady();
 
   server.listen(PORT, '0.0.0.0', () => {
     const ips = getLanIps();
@@ -1140,7 +1170,10 @@ async function boot() {
   });
 }
 
-boot().catch((err) => {
-  console.error('[Boot Failed]', err);
-  process.exit(1);
-});
+const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+  boot().catch((err) => {
+    console.error('[Boot Failed]', err);
+    process.exit(1);
+  });
+}
