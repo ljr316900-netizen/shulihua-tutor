@@ -416,13 +416,13 @@ function mountChemistryLab(stage) {
 
   stage.innerHTML = `
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
-      <button class="btn btn-sm btn-primary" data-act="add_n2">+ 恒容充入 \\ce{N2}</button>
-      <button class="btn btn-sm btn-primary" data-act="remove_nh3">- 分离出 \\ce{NH3}</button>
+      <button class="btn btn-sm btn-primary" data-act="add_n2">+ 恒容充入 N<sub>2</sub></button>
+      <button class="btn btn-sm btn-primary" data-act="remove_nh3">- 分离出 NH<sub>3</sub></button>
       <button class="btn btn-sm btn-warn" data-act="heat">🔥 升高温度</button>
       <button class="btn btn-sm btn-outline" data-act="cool">❄️ 降低温度</button>
       <button class="btn btn-sm btn-outline" data-act="compress">📦 增大压强(缩小体积)</button>
       <button class="btn btn-sm btn-success" data-act="catalyst">⚡ 加入催化剂</button>
-      <button class="btn btn-sm btn-outline" data-act="inert">🎈 恒容充入 \\ce{Ar}</button>
+      <button class="btn btn-sm btn-outline" data-act="inert">🎈 恒容充入 Ar</button>
       <button class="btn btn-sm btn-secondary" data-act="reset">↺ 重置图像</button>
     </div>
     <div class="lab-canvas-wrap">

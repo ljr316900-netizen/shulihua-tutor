@@ -533,19 +533,36 @@ export async function handleHttpRequest(req, res) {
       const primaryIp = ips[0]?.address || '127.0.0.1';
       const lanUrl = `http://${primaryIp}:${PORT}`;
 
+      const isNonPublicHost = (hostWithPort) => {
+        const hostName = String(hostWithPort || '').split(':')[0].toLowerCase();
+        return (
+          !hostName ||
+          hostName === 'localhost' ||
+          hostName === '127.0.0.1' ||
+          hostName.endsWith('.qcloudteo.com') ||
+          hostName.includes('.scf.') ||
+          /^10\./.test(hostName) ||
+          /^192\.168\./.test(hostName) ||
+          /^172\.(1[6-9]|2\d|3[0-1])\./.test(hostName)
+        );
+      };
+
       const envPublicUrl = String(process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
+      const rawClientOrigin = String(parsedUrl.searchParams.get('origin') || '').trim().replace(/\/+$/, '');
+      let validClientOrigin = '';
+      if (/^https?:\/\/[a-zA-Z0-9.-]+(?::\d+)?$/.test(rawClientOrigin)) {
+        try {
+          const parsedOrigin = new URL(rawClientOrigin);
+          if (!isNonPublicHost(parsedOrigin.host)) {
+            validClientOrigin = parsedOrigin.origin;
+          }
+        } catch {}
+      }
+
       const fwdHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
       const fwdProto = String(req.headers['x-forwarded-proto'] || req._protocol || 'http').split(',')[0].trim();
-      const hostNameOnly = fwdHost.split(':')[0].toLowerCase();
-      const isPrivateOrLocal =
-        !hostNameOnly ||
-        hostNameOnly === 'localhost' ||
-        hostNameOnly === '127.0.0.1' ||
-        /^10\./.test(hostNameOnly) ||
-        /^192\.168\./.test(hostNameOnly) ||
-        /^172\.(1[6-9]|2\d|3[0-1])\./.test(hostNameOnly);
 
-      const primaryUrl = envPublicUrl || (!isPrivateOrLocal ? `${fwdProto}://${fwdHost}` : lanUrl);
+      const primaryUrl = envPublicUrl || validClientOrigin || (!isNonPublicHost(fwdHost) ? `${fwdProto}://${fwdHost}` : lanUrl);
       const qrDataUrl = await QRCode.toDataURL(primaryUrl, { width: 280, margin: 2 });
       const students = await db.all('SELECT id, code, name, grade FROM students ORDER BY id ASC');
       sendJson(res, 200, {
@@ -866,18 +883,20 @@ export async function handleHttpRequest(req, res) {
         const code = String(b.code || '').trim().toUpperCase();
         const name = String(b.name || '').trim();
         if (!code || !name) return sendError(res, 400, '学生口令和姓名不能为空');
-        if (b.id) {
+        let studentId = Number(b.id || 0);
+        if (studentId) {
           await db.run(
             'UPDATE students SET code = ?, name = ?, grade = ?, subjects = ?, target_score = ?, next_lesson_at = ?, teacher_note = ? WHERE id = ?',
-            [code, name, b.grade || '高三', b.subjects || '数学·物理·化学', b.target_score || '', b.next_lesson_at || '', b.teacher_note || '', Number(b.id)]
+            [code, name, b.grade || '高三', b.subjects || '数学·物理·化学', b.target_score || '', b.next_lesson_at || '', b.teacher_note || '', studentId]
           );
         } else {
-          await db.run(
+          const ins = await db.run(
             'INSERT INTO students (code, name, grade, subjects, target_score, next_lesson_at, teacher_note, streak_days, last_checkin_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, \'\', ?)',
             [code, name, b.grade || '高三', b.subjects || '数学·物理·化学', b.target_score || '', b.next_lesson_at || '', b.teacher_note || '', localDateTimeStr()]
           );
+          studentId = Number(ins.lastInsertRowid || 0);
         }
-        return sendJson(res, 200, { ok: true });
+        return sendJson(res, 200, { ok: true, id: studentId });
       }
 
       const delStudentMatch = pathname.match(/^\/api\/teacher\/students\/(\d+)$/);

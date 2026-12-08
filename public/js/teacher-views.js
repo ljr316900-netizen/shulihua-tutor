@@ -59,9 +59,11 @@ function renderTeacherOverview(main, ctx) {
         <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;">
           <img src="${sysInfo.qrDataUrl}" alt="扫码二维码" style="width:142px;height:142px;border-radius:12px;border:1px solid var(--border);" />
           <div style="flex:1;min-width:190px;font-size:13px;line-height:1.7;">
-            <div><strong>局域网直连地址：</strong><br/><code>${escapeHtml(sysInfo.primaryUrl)}</code></div>
+            <div><strong>${sysInfo.primaryUrl.startsWith('https://') ? '云端直连地址：' : '局域网直连地址：'}</strong><br/><code>${escapeHtml(sysInfo.primaryUrl)}</code></div>
             <div style="margin-top:6px;color:var(--ink-muted);">
-              让电脑与学生手机连同一个 Wi-Fi（或电脑开热点），微信/相机扫码后在 Safari/Chrome 点<strong>「添加到主屏幕」</strong>即可在桌面运行，断网也能做完本周全部任务！
+              ${sysInfo.primaryUrl.startsWith('https://')
+                ? '学生无论在家还是在学校，手机 4G/5G/Wi-Fi 扫码打开后，在 Safari/Chrome 点<strong>「添加到主屏幕」</strong>即可 24 小时随身练习！'
+                : '让电脑与学生手机连同一个 Wi-Fi（或电脑开热点），微信/相机扫码后在 Safari/Chrome 点<strong>「添加到主屏幕」</strong>即可在桌面运行，断网也能做完本周全部任务！'}
             </div>
           </div>
         </div>
@@ -123,11 +125,11 @@ function renderTeacherOverview(main, ctx) {
   `;
 
   main.querySelectorAll('[data-go-assign]').forEach((b) => b.addEventListener('click', () => {
-    ctx.selectedStudentId = Number(b.dataset.goAssign);
+    ctx.setSelectedStudentId?.(Number(b.dataset.goAssign));
     setTab('assign');
   }));
   main.querySelectorAll('[data-go-report]').forEach((b) => b.addEventListener('click', () => {
-    ctx.selectedStudentId = Number(b.dataset.goReport);
+    ctx.setSelectedStudentId?.(Number(b.dataset.goReport));
     setTab('report');
   }));
 
@@ -259,7 +261,7 @@ function renderTeacherAssign(main, ctx) {
 
     main.querySelector('#assign-student-sel').addEventListener('change', (e) => {
       studentId = Number(e.target.value);
-      ctx.selectedStudentId = studentId;
+      ctx.setSelectedStudentId?.(studentId);
       editingStudent = null;
       draw();
     });
@@ -274,12 +276,13 @@ function renderTeacherAssign(main, ctx) {
     main.querySelector('#btn-del-student')?.addEventListener('click', async () => {
       if (!confirm(`确定删除学生 ${activeStudent.name} 及其任务记录？`)) return;
       await api(`/api/teacher/students/${activeStudent.id}`, { method: 'DELETE' });
+      ctx.setSelectedStudentId?.(null);
       toast('已删除学生', 'success');
       ctx.reloadOverview();
     });
     main.querySelector('#sf-cancel')?.addEventListener('click', () => { editingStudent = null; draw(); });
     main.querySelector('#sf-save')?.addEventListener('click', async () => {
-      await api('/api/teacher/students', {
+      const saved = await api('/api/teacher/students', {
         method: 'POST',
         body: {
           id: editingStudent.id,
@@ -291,6 +294,7 @@ function renderTeacherAssign(main, ctx) {
           teacher_note: main.querySelector('#sf-note').value,
         },
       });
+      if (saved?.id) ctx.setSelectedStudentId?.(Number(saved.id));
       toast('学生档案已保存', 'success');
       editingStudent = null;
       ctx.reloadOverview();
@@ -714,11 +718,29 @@ function renderTeacherAuthor(main, ctx) {
 
 function renderTeacherReport(main, ctx) {
   const { overview, api, toast } = ctx;
-  let studentId = ctx.selectedStudentId || overview.students[0]?.id || 1;
+  if (!overview.students.length) {
+    main.innerHTML = `<div class="card"><p style="margin:0;color:var(--ink-muted);">暂无学生档案，请先前往「派单 &amp; 学生管理」新增学生。</p></div>`;
+    return;
+  }
+  const hasSelected = overview.students.some((s) => s.id === ctx.selectedStudentId);
+  let studentId = hasSelected ? ctx.selectedStudentId : overview.students[0].id;
   let days = 7;
 
   const loadAndDraw = async () => {
-    const r = await api(`/api/teacher/report/${studentId}?days=${days}`);
+    main.innerHTML = `<div class="card" style="text-align:center;color:var(--ink-muted);padding:28px;">⏳ 正在生成学情周报...</div>`;
+    let r;
+    try {
+      r = await api(`/api/teacher/report/${studentId}?days=${days}`);
+    } catch (err) {
+      main.innerHTML = `
+        <div class="card" style="text-align:center;padding:24px;">
+          <div style="color:var(--danger);font-weight:700;margin-bottom:8px;">周报加载失败：${escapeHtml(err.message)}</div>
+          <button class="btn btn-sm btn-primary" id="btn-retry-report">↻ 重试加载</button>
+        </div>
+      `;
+      main.querySelector('#btn-retry-report')?.addEventListener('click', loadAndDraw);
+      return;
+    }
     const maxErr = Math.max(1, ...Object.values(r.errorTagCounts));
 
     const wechatText = `【${r.studioName} · 学情周报】
@@ -805,7 +827,11 @@ function renderTeacherReport(main, ctx) {
       </div>
     `;
 
-    main.querySelector('#rep-student').addEventListener('change', (e) => { studentId = Number(e.target.value); loadAndDraw(); });
+    main.querySelector('#rep-student').addEventListener('change', (e) => {
+      studentId = Number(e.target.value);
+      ctx.setSelectedStudentId?.(studentId);
+      loadAndDraw();
+    });
     main.querySelector('#rep-days').addEventListener('change', (e) => { days = Number(e.target.value); loadAndDraw(); });
     main.querySelector('#btn-copy-wechat').addEventListener('click', async () => {
       await navigator.clipboard.writeText(wechatText);

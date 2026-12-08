@@ -58,7 +58,17 @@ async function api(url, opts = {}) {
     headers,
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
-  const data = await res.json();
+  const rawText = await res.text();
+  let data = null;
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    throw new Error(
+      res.status === 504 || res.status === 502 || res.status === 503
+        ? '云端服务响应超时或暂时繁忙，请稍候点击重试一次'
+        : `请求失败 (${res.status})`
+    );
+  }
   if (!res.ok || !data.ok) {
     throw new Error(data.error || `请求失败 (${res.status})`);
   }
@@ -148,9 +158,20 @@ async function handleCompleteTask(payload) {
 }
 
 async function loadTeacherWorkspace() {
+  const host = String(window.location.hostname || '').toLowerCase();
+  const isLocal =
+    !host ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+  const sysInfoUrl = isLocal
+    ? '/api/system-info'
+    : `/api/system-info?origin=${encodeURIComponent(window.location.origin)}`;
   const [overview, sysInfo] = await Promise.all([
     api('/api/teacher/overview'),
-    api('/api/system-info'),
+    api(sysInfoUrl),
   ]);
   state.overview = overview;
   state.sysInfo = sysInfo;
@@ -267,6 +288,7 @@ function render() {
       sysInfo: state.sysInfo,
       activeTab: state.teacherTab,
       selectedStudentId: state.selectedStudentId,
+      setSelectedStudentId: (id) => { state.selectedStudentId = id; },
       setTab: (tab) => { state.teacherTab = tab; render(); window.scrollTo(0, 0); },
       api,
       toast,

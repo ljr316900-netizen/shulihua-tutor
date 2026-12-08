@@ -3,8 +3,8 @@ import { getSetting } from './db.mjs';
 
 const GEMINI_FALLBACK_CHAIN = [
   'gemini-3.5-flash-lite',
-  'gemini-4-hydrogen',
   'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
 ];
 
 function parseDataUrl(dataUrl) {
@@ -31,15 +31,38 @@ function isRetryableModelError(err) {
   return (
     status === 404 ||
     status === 429 ||
+    status === 500 ||
+    status === 502 ||
     status === 503 ||
+    status === 504 ||
     msg.includes('503') ||
+    msg.includes('504') ||
+    msg.includes('502') ||
     msg.includes('429') ||
     msg.includes('404') ||
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('aborted') ||
+    msg.includes('fetch failed') ||
     msg.includes('high demand') ||
     msg.includes('rate limit') ||
     msg.includes('service_unavailable') ||
-    msg.includes('no longer available')
+    msg.includes('no longer available') ||
+    (status === 400 && msg.includes('thinking'))
   );
+}
+
+async function getAiSettings(db) {
+  const rows = await db.all(
+    "SELECT key, value FROM settings WHERE key IN ('ai_api_key', 'ai_provider', 'ai_model', 'ai_base_url')"
+  );
+  const map = Object.fromEntries((rows || []).map((r) => [r.key, r.value]));
+  return {
+    apiKey: String(map.ai_api_key || process.env.GEMINI_API_KEY || '').trim(),
+    provider: String(map.ai_provider || 'gemini').trim(),
+    model: String(map.ai_model || 'gemini-3.5-flash-lite').trim(),
+    baseUrl: String(map.ai_base_url || 'https://api.openai.com/v1').trim().replace(/\/+$/, ''),
+  };
 }
 
 export function maskApiKey(key) {
@@ -49,10 +72,11 @@ export function maskApiKey(key) {
   return `${s.slice(0, 6)}...${s.slice(-4)}`;
 }
 
-async function callOpenAICompat(db, { systemInstruction, imageBase64, textPrompt }) {
-  const apiKey = await getSetting(db, 'ai_api_key', '');
-  const baseUrl = (await getSetting(db, 'ai_base_url', 'https://api.openai.com/v1')).replace(/\/+$/, '');
-  const model = await getSetting(db, 'ai_model', 'gpt-4o-mini');
+async function callOpenAICompat(db, { systemInstruction, imageBase64, textPrompt, aiCfg }) {
+  const cfg = aiCfg || (await getAiSettings(db));
+  const apiKey = cfg.apiKey;
+  const baseUrl = cfg.baseUrl;
+  const model = cfg.model || 'gpt-4o-mini';
 
   const userContent = [];
   if (textPrompt) userContent.push({ type: 'text', text: textPrompt });
@@ -72,7 +96,7 @@ async function callOpenAICompat(db, { systemInstruction, imageBase64, textPrompt
         { role: 'user', content: userContent },
       ],
     }),
-    signal: AbortSignal.timeout(45000),
+    signal: AbortSignal.timeout(22000),
   });
 
   if (!res.ok) {
@@ -87,22 +111,33 @@ async function callOpenAICompat(db, { systemInstruction, imageBase64, textPrompt
   };
 }
 
-export async function runAiInteraction(db, { systemInstruction, imageBase64, textPrompt, schema }) {
-  const apiKey = (await getSetting(db, 'ai_api_key', '')) || process.env.GEMINI_API_KEY || '';
-  if (!apiKey) {
+export async function runAiInteraction(
+  db,
+  {
+    systemInstruction,
+    imageBase64,
+    textPrompt,
+    schema,
+    thinkingLevel = 'minimal',
+    maxOutputTokens = 2048,
+    attemptTimeoutMs = 14000,
+    totalBudgetMs = 23000,
+  }
+) {
+  const aiCfg = await getAiSettings(db);
+  if (!aiCfg.apiKey) {
     throw new Error('尚未配置 AI API 密钥，请联系老师在【设置与备份】中填写。');
   }
 
-  const provider = await getSetting(db, 'ai_provider', 'gemini');
-  if (provider === 'openai_compat') {
-    const res = await callOpenAICompat(db, { systemInstruction, imageBase64, textPrompt });
+  if (aiCfg.provider === 'openai_compat') {
+    const res = await callOpenAICompat(db, { systemInstruction, imageBase64, textPrompt, aiCfg });
     return {
       ...res,
       json: schema ? cleanJsonText(res.text) : null,
     };
   }
 
-  const configuredModel = (await getSetting(db, 'ai_model', 'gemini-3.5-flash-lite')) || 'gemini-3.5-flash-lite';
+  const configuredModel = aiCfg.model || 'gemini-3.5-flash-lite';
   const candidates = [configuredModel, ...GEMINI_FALLBACK_CHAIN].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
 
   const contentParts = [];
@@ -116,14 +151,25 @@ export async function runAiInteraction(db, { systemInstruction, imageBase64, tex
   }
   contentParts.push({ type: 'text', text: textPrompt });
 
-  const client = new GoogleGenAI({ apiKey });
   let lastErr = null;
+  const startedAt = Date.now();
 
   for (const model of candidates) {
+    const remaining = totalBudgetMs - (Date.now() - startedAt);
+    if (remaining < 3500) break;
+    const timeoutMs = Math.min(attemptTimeoutMs, remaining);
+    const client = new GoogleGenAI({ apiKey: aiCfg.apiKey });
+
     try {
+      const effectiveThinking =
+        model === 'gemini-4-hydrogen' && thinkingLevel === 'minimal' ? 'low' : thinkingLevel;
       const params = {
         model,
         input: [{ type: 'user_input', content: contentParts }],
+        generation_config: {
+          thinking_level: effectiveThinking,
+          ...(maxOutputTokens ? { max_output_tokens: maxOutputTokens } : {}),
+        },
       };
       if (systemInstruction) {
         params.system_instruction = systemInstruction;
@@ -136,7 +182,17 @@ export async function runAiInteraction(db, { systemInstruction, imageBase64, tex
         };
       }
 
-      const interaction = await client.interactions.create(params);
+      let timer = null;
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`模型 ${model} 响应超时 (timeout)`)), timeoutMs + 300);
+      });
+      const interaction = await Promise.race([
+        client.interactions.create(params, { timeout_ms: timeoutMs, maxRetries: 0 }),
+        timeoutPromise,
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+
       const outText = interaction?.output_text || '';
       if (!outText) {
         throw new Error(`模型 ${model} 返回内容为空`);
@@ -149,26 +205,27 @@ export async function runAiInteraction(db, { systemInstruction, imageBase64, tex
       };
     } catch (err) {
       lastErr = err;
+      console.warn(`[AI fallback] model=${model} elapsed=${Date.now() - startedAt}ms err=${err?.status || err?.code || ''} ${err?.message || err}`);
       if (!isRetryableModelError(err)) {
         throw err;
       }
     }
   }
 
-  throw new Error(`所有 Gemini 候选模型均暂时繁忙或不可用：${lastErr?.message || '请稍后重试'}`);
+  throw new Error(`所有 Gemini 候选模型均暂时繁忙或响应超时：${lastErr?.message || '请稍后重试'}`);
 }
 
 const MISTAKE_SCHEMA = {
   type: 'object',
   properties: {
     subject: { type: 'string', enum: ['math', 'physics', 'chemistry'] },
-    title: { type: 'string', description: '简明题目标题（10-24字，点明考查模型）' },
-    has_diagram: { type: 'boolean', description: '原题是否包含几何图、函数图像、受力图、电路图或化学实验装置图' },
-    transcribed_stem: { type: 'string', description: '清洗手写涂改后的完整印刷体题干，数学物理公式用$...$/$$...$$，化学式用\\ce{...}' },
-    key_points: { type: 'string', description: '核心考点与破题信号（分条总结）' },
-    method_summary: { type: 'string', description: '通用解题方法与三步套路总结' },
-    detailed_solution: { type: 'string', description: '符合高考阅卷规范的详细分步解析' },
-    pitfall_warning: { type: 'string', description: '本题及同类题高频易错点与隐含条件警示' },
+    title: { type: 'string' },
+    has_diagram: { type: 'boolean' },
+    transcribed_stem: { type: 'string' },
+    key_points: { type: 'string' },
+    method_summary: { type: 'string' },
+    detailed_solution: { type: 'string' },
+    pitfall_warning: { type: 'string' },
     variant1: {
       type: 'object',
       properties: {
@@ -207,15 +264,12 @@ const MISTAKE_SCHEMA = {
 };
 
 export async function analyzeStudentMistake(db, { imageBase64, rawText, studentCause, studentGrade }) {
-  const systemInstruction = `你是资深中国高中数理化高考一对一私教名师。学生上传了一道错题（可能是手机拍摄的试卷/错题本照片，也可能附带文字或卡壳说明）。
-请你严格完成以下 5 项任务并输出符合 Schema 的 JSON：
-1. 【清洗转录题干 transcribed_stem】：把题目完整准确地转录为印刷级文字。剔除学生乱涂乱画痕迹；所有数学与物理公式使用标准 LaTeX（行内用 $...$，独立公式用 $$...$$），所有化学式/离子/可逆方程式用 \\ce{...}（如 \\ce{N2 + 3H2 <=> 2NH3}）。如果原题带有几何图形、函数图像、物理受力/电路/磁场图或化学流程图，将 has_diagram 设为 true，并在题干末尾补充“（详见原题配图）”并尽可能把图上的关键字母/数值条件写清。
-2. 【考点与破题信号 key_points】与【方法套路总结 method_summary】：不要只就题论题！提炼出这道题背后的高考母题模型、破题关键词信号，以及可迁移的通用解题三步法。
-3. 【详细规范解析 detailed_solution】与【避坑警示 pitfall_warning】：若照片中能看清学生手写做错的步骤，先在解析开头用一句话温和指出他错在哪一步；随后写出清晰分步的高考满分规范步骤与易错警示。
-4. 【命制 2 道梯度相似例题】：
-   - variant1（巩固题）：考查完全相同的核心模型，更换数字、函数或物理情境参数，让学生立刻在草稿纸上现学现卖。
-   - variant2（变式拔高/设坑题）：在同模型基础上改变设问角度或植入高考经典陷阱（如定义域限制、恒容改恒压、临界相切等），检验是否真正过关。
-   两道变式例题都要自洽可解，不需要依赖看不见的新配图（纯文字+公式即可清晰作答），并附带 hint（一句话提示）、answer（简明最终答案）、solution（详细解析）。`;
+  const systemInstruction = `你是资深中国高中数理化高考一对一私教名师。请把学生上传的错题照片/文字清理转录并输出精炼准确的 JSON：
+- title：10-24字简明标题，点明模型；
+- transcribed_stem：剔除手写涂改的印刷体题干（数学物理用$...$/$$...$$，化学用\\ce{...}；有配图则 has_diagram=true 并在末尾注明“（详见原题配图）”）；
+- key_points / method_summary：核心考点、破题信号与三步通用方法；
+- detailed_solution / pitfall_warning：若能看清学生手写错处先一句话指出，再给分步满分规范解析与易错警示；
+- variant1（同类巩固）、variant2（变式设坑）：两道自洽不依赖新配图的相似例题（含 title、stem、hint、answer、solution）。各字段直击得分点，勿冗长。`;
 
   const promptParts = [`学生阶段：${studentGrade || '高中'}`];
   if (rawText) promptParts.push(`学生补充题目文字：${rawText}`);
@@ -227,6 +281,10 @@ export async function analyzeStudentMistake(db, { imageBase64, rawText, studentC
     imageBase64,
     textPrompt: promptParts.join('\n'),
     schema: MISTAKE_SCHEMA,
+    thinkingLevel: 'minimal',
+    maxOutputTokens: 2600,
+    attemptTimeoutMs: 16000,
+    totalBudgetMs: 25500,
   });
 
   return {
@@ -266,6 +324,10 @@ ${historyLines ? `【此前对话】\n${historyLines}\n` : ''}
   const res = await runAiInteraction(db, {
     systemInstruction,
     textPrompt,
+    thinkingLevel: 'minimal',
+    maxOutputTokens: 1536,
+    attemptTimeoutMs: 14000,
+    totalBudgetMs: 24500,
   });
 
   return {
@@ -304,6 +366,10 @@ export async function parseTeacherProblemWithAI(db, { rawText, imageBase64 }) {
     imageBase64,
     textPrompt: rawText ? `题目内容：\n${rawText}` : '请识别图片中的高中数理化题目并拆解为三级锦囊母题。',
     schema: TEACHER_PROBLEM_SCHEMA,
+    thinkingLevel: 'minimal',
+    maxOutputTokens: 1600,
+    attemptTimeoutMs: 14000,
+    totalBudgetMs: 24500,
   });
 
   return {
@@ -316,6 +382,10 @@ export async function testAiConnection(db) {
   const start = Date.now();
   const res = await runAiInteraction(db, {
     textPrompt: '请简短回复“连接成功”四个字。',
+    thinkingLevel: 'minimal',
+    maxOutputTokens: 64,
+    attemptTimeoutMs: 12000,
+    totalBudgetMs: 24000,
   });
   return {
     usedModel: res.usedModel,
