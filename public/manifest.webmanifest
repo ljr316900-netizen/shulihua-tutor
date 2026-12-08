@@ -1,0 +1,26 @@
+{
+  "name": "数理化私教冲刺助手",
+  "short_name": "数理化私教",
+  "description": "高中数理化专属私教桌面 App：每日5分钟微任务、三级锦囊母题、排雷快刷与动态仿真实验室",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

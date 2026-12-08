@@ -1,0 +1,17 @@
+{
+  "name": "shulihua-tutor-pwa",
+  "version": "1.0.0",
+  "private": true,
+  "description": "高中数理化私教桌面App（免上架PWA + iOS桌面小组件 + 教师督学工作台）",
+  "type": "module",
+  "scripts": {
+    "start": "node --no-warnings server/index.mjs",
+    "icons": "node scripts/gen-icons.mjs",
+    "test": "node --no-warnings scripts/smoke-test.mjs"
+  },
+  "dependencies": {
+    "@google/genai": "^3.8.0",
+    "katex": "^0.16.11",
+    "qrcode": "^1.5.4"
+  }
+}

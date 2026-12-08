@@ -1,0 +1,8 @@
+node_modules
+data
+.git
+.github
+docs
+启动私教系统.bat
+*.log
+*.sqlite*
