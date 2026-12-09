@@ -58,15 +58,104 @@ function isRetryableModelError(err) {
 
 async function getAiSettings(db) {
   const rows = await db.all(
-    "SELECT key, value FROM settings WHERE key IN ('ai_api_key', 'ai_provider', 'ai_model', 'ai_base_url')"
+    "SELECT key, value FROM settings WHERE key IN ('ai_api_key', 'ai_provider', 'ai_model', 'ai_base_url', 'deepseek_api_key', 'deepseek_base_url', 'deepseek_model', 'deepseek_enabled')"
   );
   const map = Object.fromEntries((rows || []).map((r) => [r.key, r.value]));
+  const deepseekApiKey = String(map.deepseek_api_key || process.env.DEEPSEEK_API_KEY || '').trim();
+  const deepseekEnabledFlag =
+    map.deepseek_enabled === undefined
+      ? Boolean(deepseekApiKey)
+      : String(map.deepseek_enabled) !== '0' && String(map.deepseek_enabled) !== 'false';
   return {
     apiKey: String(map.ai_api_key || process.env.GEMINI_API_KEY || '').trim(),
     provider: String(map.ai_provider || 'gemini').trim(),
     model: String(map.ai_model || 'gemini-3.5-flash').trim(),
     baseUrl: String(map.ai_base_url || 'https://api.openai.com/v1').trim().replace(/\/+$/, ''),
+    deepseekApiKey,
+    deepseekBaseUrl: String(map.deepseek_base_url || 'https://api.deepseek.com').trim().replace(/\/+$/, ''),
+    deepseekModel: String(map.deepseek_model || 'deepseek-chat').trim(),
+    deepseekEnabled: Boolean(deepseekApiKey) && deepseekEnabledFlag,
+    deepseekEnabledFlag,
   };
+}
+
+async function callDeepSeek(
+  aiCfg,
+  { systemInstruction, textPrompt, jsonMode = false, maxTokens = 2048, timeoutMs = 14000 }
+) {
+  const baseUrl = (aiCfg.deepseekBaseUrl || 'https://api.deepseek.com').replace(/\/+$/, '');
+  const endpoint = baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`;
+  const model = aiCfg.deepseekModel || 'deepseek-chat';
+
+  const body = {
+    model,
+    temperature: 0.2,
+    max_tokens: maxTokens,
+    messages: [
+      ...(systemInstruction ? [{ role: 'system', content: String(systemInstruction) }] : []),
+      { role: 'user', content: String(textPrompt || '') },
+    ],
+  };
+  if (jsonMode) {
+    body.response_format = { type: 'json_object' };
+  }
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${aiCfg.deepseekApiKey}`,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    let msg = errText.slice(0, 220);
+    try {
+      const parsed = JSON.parse(errText);
+      msg = parsed?.error?.message || parsed?.message || msg;
+    } catch {}
+    const err = new Error(`DeepSeek 接口异常 (${res.status}): ${msg}`);
+    err.status = res.status;
+    throw err;
+  }
+
+  const json = await res.json();
+  const text = String(json?.choices?.[0]?.message?.content || '');
+  if (!text.trim()) {
+    throw new Error('DeepSeek 返回内容为空');
+  }
+  return {
+    text,
+    json: jsonMode ? cleanJsonText(text) : null,
+    usedModel: json?.model || model,
+    interactionId: json?.id || '',
+  };
+}
+
+async function fetchDeepSeekBalance(aiCfg) {
+  try {
+    const baseUrl = (aiCfg.deepseekBaseUrl || 'https://api.deepseek.com')
+      .replace(/\/+$/, '')
+      .replace(/\/v1$/, '');
+    const res = await fetch(`${baseUrl}/user/balance`, {
+      headers: { Authorization: `Bearer ${aiCfg.deepseekApiKey}` },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const info = Array.isArray(data?.balance_infos) ? data.balance_infos[0] : null;
+    if (!info) return null;
+    return {
+      isAvailable: Boolean(data?.is_available),
+      totalBalance: String(info.total_balance ?? ''),
+      currency: String(info.currency || 'CNY'),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function maskApiKey(key) {
@@ -267,13 +356,172 @@ const MISTAKE_SCHEMA = {
   ],
 };
 
+const IMAGE_OCR_SCHEMA = {
+  type: 'object',
+  properties: {
+    subject: { type: 'string', enum: ['math', 'physics', 'chemistry'] },
+    has_diagram: { type: 'boolean' },
+    transcribed_stem: { type: 'string' },
+    handwriting_note: { type: 'string' },
+  },
+  required: ['subject', 'has_diagram', 'transcribed_stem', 'handwriting_note'],
+};
+
+async function transcribeImageWithGemini(db, { imageBase64, rawText, studentCause }) {
+  const systemInstruction = `你是精准的数理化题目图像转录助手。请只做一件事：把图片中的题目完整准确地转为纯文本 + LaTeX（数学/物理用 $...$ 或 $$...$$，化学用 \\ce{...}）：
+- subject：判断学科（math / physics / chemistry）；
+- has_diagram：原题是否包含几何图、函数图像、电路/受力图、实验装置图等必须看图才能做题的配图（boolean）；
+- transcribed_stem：剔除涂改后的完整印刷体题干、选项、已知数据与设问；若有配图则在末尾加“（详见原题配图）”；
+- handwriting_note：若图中有学生手写演算或错误步骤，用1句话客观描述手写内容与疑似错处；若无手写则填空字符串。`;
+
+  const hints = [];
+  if (rawText) hints.push(`补充文字参考：${rawText}`);
+  if (studentCause) hints.push(`学生自述卡壳点：${studentCause}`);
+  hints.push('请精确识别图片题目并输出 JSON。');
+
+  const res = await runAiInteraction(db, {
+    systemInstruction,
+    imageBase64,
+    textPrompt: hints.join('\n'),
+    schema: IMAGE_OCR_SCHEMA,
+    thinkingLevel: 'minimal',
+    maxOutputTokens: 1024,
+    attemptTimeoutMs: 9500,
+    totalBudgetMs: 12500,
+  });
+
+  const ocr = res.json || {};
+  return {
+    ocr: {
+      subject: ['math', 'physics', 'chemistry'].includes(ocr.subject) ? ocr.subject : 'math',
+      has_diagram: Boolean(ocr.has_diagram),
+      transcribed_stem: String(ocr.transcribed_stem || rawText || '').trim(),
+      handwriting_note: String(ocr.handwriting_note || '').trim(),
+    },
+    usedModel: res.usedModel,
+  };
+}
+
+function normalizeSubjectVal(val, fallback = 'math') {
+  return ['math', 'physics', 'chemistry'].includes(val) ? val : fallback;
+}
+
+function validateMistakeJson(parsed, fallbackOcr = null) {
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('AI 返回错题 JSON 格式无效');
+  }
+  const stem = String(parsed.transcribed_stem || fallbackOcr?.transcribed_stem || '').trim();
+  const title = String(parsed.title || '').trim();
+  const solution = String(parsed.detailed_solution || '').trim();
+  const v1 = parsed.variant1 && typeof parsed.variant1 === 'object' ? parsed.variant1 : {};
+  const v2 = parsed.variant2 && typeof parsed.variant2 === 'object' ? parsed.variant2 : {};
+  if (!title || !stem || !solution || !String(v1.stem || '').trim() || !String(v2.stem || '').trim()) {
+    throw new Error('AI 返回错题解析字段不完整');
+  }
+  return {
+    ...parsed,
+    subject: normalizeSubjectVal(parsed.subject, fallbackOcr?.subject || 'math'),
+    title,
+    has_diagram: Boolean(parsed.has_diagram || fallbackOcr?.has_diagram),
+    transcribed_stem: stem,
+    key_points: String(parsed.key_points || '').trim(),
+    method_summary: String(parsed.method_summary || '').trim(),
+    detailed_solution: solution,
+    pitfall_warning: String(parsed.pitfall_warning || '').trim(),
+    variant1: {
+      title: String(v1.title || '同类巩固题').trim(),
+      stem: String(v1.stem || '').trim(),
+      hint: String(v1.hint || '').trim(),
+      answer: String(v1.answer || '').trim(),
+      solution: String(v1.solution || '').trim(),
+    },
+    variant2: {
+      title: String(v2.title || '变式设坑题').trim(),
+      stem: String(v2.stem || '').trim(),
+      hint: String(v2.hint || '').trim(),
+      answer: String(v2.answer || '').trim(),
+      solution: String(v2.solution || '').trim(),
+    },
+  };
+}
+
 export async function analyzeStudentMistake(db, { imageBase64, rawText, studentCause, studentGrade }) {
-  const systemInstruction = `你是资深中国高中数理化高考一对一私教名师。请把学生上传的错题照片/文字清理转录并输出精炼准确的 JSON：
+  const systemInstruction = `你是资深中国高中数理化高考一对一私教名师。请把学生上传的错题清理转录并输出严格合法的 JSON 对象（不要输出 markdown 以外的多余文字；JSON 字符串内 LaTeX 反斜杠必须双写如 \\\\frac、\\\\ce）：
+字段要求：
+- subject：必须是 "math" | "physics" | "chemistry" 之一；
 - title：10-24字简明标题，点明模型；
+- has_diagram：boolean，是否包含原题配图；
 - transcribed_stem：剔除手写涂改的印刷体题干（数学物理用$...$/$$...$$，化学用\\ce{...}；有配图则 has_diagram=true 并在末尾注明“（详见原题配图）”）；
-- key_points / method_summary：核心考点、破题信号与三步通用方法；
-- detailed_solution / pitfall_warning：若能看清学生手写错处先一句话指出，再给分步满分规范解析与易错警示；
-- variant1（同类巩固）、variant2（变式设坑）：两道自洽不依赖新配图的相似例题（含 title、stem、hint、answer、solution）。各字段直击得分点，勿冗长。`;
+- key_points / method_summary：核心考点、破题信号与三步通用方法（字符串）；
+- detailed_solution / pitfall_warning：若有手写错处先一句话指出，再给分步满分规范解析与易错警示（字符串）；
+- variant1（同类巩固）、variant2（变式设坑）：两道自洽不依赖新配图的相似例题对象，均含 title、stem、hint、answer、solution 字段。各字段直击得分点，勿冗长。`;
+
+  const aiCfg = await getAiSettings(db);
+  const startedAt = Date.now();
+
+  if (aiCfg.deepseekEnabled) {
+    let ocrRes = null;
+    if (imageBase64) {
+      ocrRes = await transcribeImageWithGemini(db, { imageBase64, rawText, studentCause });
+    }
+
+    const dsPromptParts = [`学生阶段：${studentGrade || '高中'}`];
+    if (ocrRes) {
+      dsPromptParts.push(`初步判断学科：${ocrRes.ocr.subject} | 含配图：${ocrRes.ocr.has_diagram ? '是' : '否'}`);
+      dsPromptParts.push(`【图片识别题干】\n${ocrRes.ocr.transcribed_stem}`);
+      if (ocrRes.ocr.handwriting_note) {
+        dsPromptParts.push(`【图片手写痕迹】${ocrRes.ocr.handwriting_note}`);
+      }
+    }
+    if (rawText) dsPromptParts.push(`学生补充题目文字：${rawText}`);
+    if (studentCause) dsPromptParts.push(`学生自述卡壳点：${studentCause}`);
+    dsPromptParts.push('请输出完整的错题解析与 2 道相似例题 JSON。');
+
+    try {
+      const dsRes = await callDeepSeek(aiCfg, {
+        systemInstruction,
+        textPrompt: dsPromptParts.join('\n\n'),
+        jsonMode: true,
+        maxTokens: 2800,
+        timeoutMs: ocrRes ? 13500 : 15500,
+      });
+      const parsed = validateMistakeJson(dsRes.json, ocrRes?.ocr || null);
+      return {
+        parsed,
+        usedModel: ocrRes ? `${ocrRes.usedModel}→${dsRes.usedModel}` : dsRes.usedModel,
+        interactionId: dsRes.interactionId,
+      };
+    } catch (dsErr) {
+      console.warn(
+        `[AI fallback] DeepSeek mistake solve failed (status=${dsErr?.status || ''}): ${dsErr?.message || dsErr}, falling back to Gemini`
+      );
+      if (!aiCfg.apiKey) throw dsErr;
+
+      const remaining = Math.max(9000, 26500 - (Date.now() - startedAt));
+      const fallbackParts = [`学生阶段：${studentGrade || '高中'}`];
+      if (ocrRes?.ocr?.transcribed_stem) fallbackParts.push(`识别题干：\n${ocrRes.ocr.transcribed_stem}`);
+      if (ocrRes?.ocr?.handwriting_note) fallbackParts.push(`手写痕迹：${ocrRes.ocr.handwriting_note}`);
+      if (rawText) fallbackParts.push(`学生补充题目文字：${rawText}`);
+      if (studentCause) fallbackParts.push(`学生自述卡壳点：${studentCause}`);
+      fallbackParts.push('请分析上面提供的错题并生成完整的 JSON 解析与 2 道相似例题。');
+
+      const geminiRes = await runAiInteraction(db, {
+        systemInstruction,
+        imageBase64: ocrRes && !ocrRes.ocr.has_diagram ? undefined : imageBase64,
+        textPrompt: fallbackParts.join('\n'),
+        schema: MISTAKE_SCHEMA,
+        thinkingLevel: 'minimal',
+        maxOutputTokens: 2600,
+        attemptTimeoutMs: Math.min(13000, remaining),
+        totalBudgetMs: remaining,
+      });
+      return {
+        parsed: validateMistakeJson(geminiRes.json, ocrRes?.ocr || null),
+        usedModel: `${geminiRes.usedModel}(DeepSeek回退)`,
+        interactionId: geminiRes.interactionId,
+      };
+    }
+  }
 
   const promptParts = [`学生阶段：${studentGrade || '高中'}`];
   if (rawText) promptParts.push(`学生补充题目文字：${rawText}`);
@@ -325,6 +573,42 @@ export async function askMistakeFollowUp(db, { mistake, chatHistory, question })
 ${historyLines ? `【此前对话】\n${historyLines}\n` : ''}
 【学生本次追问】：${question}`;
 
+  const aiCfg = await getAiSettings(db);
+  if (aiCfg.deepseekEnabled) {
+    try {
+      const dsRes = await callDeepSeek(aiCfg, {
+        systemInstruction,
+        textPrompt,
+        jsonMode: false,
+        maxTokens: 1536,
+        timeoutMs: 13500,
+      });
+      return {
+        reply: dsRes.text.trim(),
+        usedModel: dsRes.usedModel,
+        interactionId: dsRes.interactionId,
+      };
+    } catch (dsErr) {
+      console.warn(
+        `[AI fallback] DeepSeek follow-up failed (status=${dsErr?.status || ''}): ${dsErr?.message || dsErr}, falling back to Gemini`
+      );
+      if (!aiCfg.apiKey) throw dsErr;
+      const geminiRes = await runAiInteraction(db, {
+        systemInstruction,
+        textPrompt,
+        thinkingLevel: 'minimal',
+        maxOutputTokens: 1536,
+        attemptTimeoutMs: 12000,
+        totalBudgetMs: 18000,
+      });
+      return {
+        reply: geminiRes.text.trim(),
+        usedModel: `${geminiRes.usedModel}(DeepSeek回退)`,
+        interactionId: geminiRes.interactionId,
+      };
+    }
+  }
+
   const res = await runAiInteraction(db, {
     systemInstruction,
     textPrompt,
@@ -359,11 +643,89 @@ const TEACHER_PROBLEM_SCHEMA = {
   required: ['subject', 'grade_tag', 'model_name', 'title', 'difficulty', 'stem', 'hint1', 'hint2', 'solution', 'answer_check', 'pitfalls'],
 };
 
+function validateTeacherProblemJson(parsed, fallbackOcr = null) {
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('AI 返回母题 JSON 格式无效');
+  }
+  const stem = String(parsed.stem || fallbackOcr?.transcribed_stem || '').trim();
+  const title = String(parsed.title || '').trim();
+  const solution = String(parsed.solution || '').trim();
+  if (!title || !stem || !solution) {
+    throw new Error('AI 返回母题字段不完整');
+  }
+  return {
+    ...parsed,
+    subject: normalizeSubjectVal(parsed.subject, fallbackOcr?.subject || 'math'),
+    grade_tag: String(parsed.grade_tag || '高三').trim(),
+    model_name: String(parsed.model_name || '核心模型').trim(),
+    title,
+    difficulty: Math.min(5, Math.max(1, Number(parsed.difficulty || 3))),
+    stem,
+    hint1: String(parsed.hint1 || '').trim(),
+    hint2: String(parsed.hint2 || '').trim(),
+    solution,
+    answer_check: String(parsed.answer_check || '').trim(),
+    pitfalls: String(parsed.pitfalls || '').trim(),
+  };
+}
+
 export async function parseTeacherProblemWithAI(db, { rawText, imageBase64 }) {
-  const systemInstruction = `你是资深中国高中数理化命题与教研专家。请把老师提供的题目（文字或拍题图片）拆解为母题 JSON：
+  const systemInstruction = `你是资深中国高中数理化命题与教研专家。请把老师提供的题目（文字或拍题图片）拆解为严格合法的母题 JSON（包含 subject, grade_tag, model_name, title, difficulty, stem, hint1, hint2, solution, answer_check, pitfalls 字段；JSON 内 LaTeX 反斜杠双写如 \\\\frac、\\\\ce）：
+- subject：必须是 "math" | "physics" | "chemistry" 之一；
 - 数学/物理公式使用 $...$ 或 $$...$$，化学式用 \\ce{...}；
 - hint1 为“破题信号与切入角度”，hint2 为“核心列式与隐含条件避坑”，solution 为“高考满分规范步骤”；
 - difficulty 取 1~5 整数。`;
+
+  const aiCfg = await getAiSettings(db);
+  const startedAt = Date.now();
+
+  if (aiCfg.deepseekEnabled) {
+    let ocrRes = null;
+    if (imageBase64) {
+      ocrRes = await transcribeImageWithGemini(db, { imageBase64, rawText });
+    }
+    const dsPrompt = ocrRes
+      ? `初步判断学科：${ocrRes.ocr.subject}\n【图片识别题干】\n${ocrRes.ocr.transcribed_stem}${rawText ? `\n\n补充文字：\n${rawText}` : ''}\n\n请拆解为三级锦囊母题 JSON。`
+      : `题目内容：\n${rawText}\n\n请拆解为三级锦囊母题 JSON。`;
+
+    try {
+      const dsRes = await callDeepSeek(aiCfg, {
+        systemInstruction,
+        textPrompt: dsPrompt,
+        jsonMode: true,
+        maxTokens: 1800,
+        timeoutMs: 13500,
+      });
+      return {
+        parsed: validateTeacherProblemJson(dsRes.json, ocrRes?.ocr || null),
+        usedModel: ocrRes ? `${ocrRes.usedModel}→${dsRes.usedModel}` : dsRes.usedModel,
+      };
+    } catch (dsErr) {
+      console.warn(
+        `[AI fallback] DeepSeek teacher problem parse failed (status=${dsErr?.status || ''}): ${dsErr?.message || dsErr}, falling back to Gemini`
+      );
+      if (!aiCfg.apiKey) throw dsErr;
+      const remaining = Math.max(9000, 25500 - (Date.now() - startedAt));
+      const geminiRes = await runAiInteraction(db, {
+        systemInstruction,
+        imageBase64: ocrRes && !ocrRes.ocr.has_diagram ? undefined : imageBase64,
+        textPrompt: ocrRes?.ocr?.transcribed_stem
+          ? `识别题干：\n${ocrRes.ocr.transcribed_stem}${rawText ? `\n补充文字：\n${rawText}` : ''}`
+          : rawText
+            ? `题目内容：\n${rawText}`
+            : '请识别图片中的高中数理化题目并拆解为三级锦囊母题。',
+        schema: TEACHER_PROBLEM_SCHEMA,
+        thinkingLevel: 'minimal',
+        maxOutputTokens: 1600,
+        attemptTimeoutMs: Math.min(13000, remaining),
+        totalBudgetMs: remaining,
+      });
+      return {
+        parsed: validateTeacherProblemJson(geminiRes.json, ocrRes?.ocr || null),
+        usedModel: `${geminiRes.usedModel}(DeepSeek回退)`,
+      };
+    }
+  }
 
   const res = await runAiInteraction(db, {
     systemInstruction,
@@ -424,22 +786,43 @@ export async function extractKnowledgePointsWithAI(db, { subject, chapterHint, s
   if (rawText) promptParts.push(`资料正文：\n${rawText}`);
   promptParts.push('请提炼整合为结构化考点列表 points JSON。');
 
-  const res = await runAiInteraction(db, {
-    systemInstruction,
-    imageBase64,
-    textPrompt: promptParts.join('\n\n'),
-    schema: KNOWLEDGE_EXTRACT_SCHEMA,
-    thinkingLevel: 'minimal',
-    maxOutputTokens: 2800,
-    attemptTimeoutMs: 16000,
-    totalBudgetMs: 25500,
-  });
+  const textPrompt = promptParts.join('\n\n');
+  try {
+    const res = await runAiInteraction(db, {
+      systemInstruction,
+      imageBase64,
+      textPrompt,
+      schema: KNOWLEDGE_EXTRACT_SCHEMA,
+      thinkingLevel: 'minimal',
+      maxOutputTokens: 2800,
+      attemptTimeoutMs: 16000,
+      totalBudgetMs: 25500,
+    });
 
-  const points = Array.isArray(res.json?.points) ? res.json.points : [];
-  return {
-    points,
-    usedModel: res.usedModel,
-  };
+    const points = Array.isArray(res.json?.points) ? res.json.points : [];
+    return {
+      points,
+      usedModel: res.usedModel,
+    };
+  } catch (gemErr) {
+    const aiCfg = await getAiSettings(db);
+    if (!imageBase64 && aiCfg.deepseekEnabled) {
+      console.warn(`[AI fallback] Gemini knowledge extract failed: ${gemErr?.message || gemErr}, falling back to DeepSeek`);
+      const dsRes = await callDeepSeek(aiCfg, {
+        systemInstruction: `${systemInstruction}\n输出格式必须是合法 JSON 对象 {"points":[...]}。`,
+        textPrompt,
+        jsonMode: true,
+        maxTokens: 2800,
+        timeoutMs: 14000,
+      });
+      const points = Array.isArray(dsRes.json?.points) ? dsRes.json.points : [];
+      return {
+        points,
+        usedModel: `${dsRes.usedModel}(Gemini回退)`,
+      };
+    }
+    throw gemErr;
+  }
 }
 
 const MISTAKE_SUMMARY_SCHEMA = {
@@ -454,9 +837,9 @@ const MISTAKE_SUMMARY_SCHEMA = {
 };
 
 export async function summarizeMistakesWithAI(db, { student, mistakes, subjectFilter, rangeDays }) {
-  const systemInstruction = `你是资深中国高中数理化一对一私教名师。请根据学生的历史错题记录，生成一份高价值的阶段错题总结 JSON：
+  const systemInstruction = `你是资深中国高中数理化一对一私教名师。请根据学生的历史错题记录，生成一份高价值的阶段错题总结 JSON（字段：title, weak_points, next_focus, summary_markdown）：
 - title：简明总结标题（如“高三数学·近期错题诊断与提分重点”）；
-- weak_points：提炼 2~6 个最高频的薄弱考点或错误习惯短标签（每个 4~14 字）；
+- weak_points：提炼 2~6 个最高频的薄弱考点或错误习惯短标签数组（每个 4~14 字）；
 - next_focus：下次一对一上课最优先讲解的 1~3 个核心问题（直接给出可执行的讲课提纲）；
 - summary_markdown：结构清晰的复盘诊断正文，包含【错因规律诊断】、【薄弱板块拆解】、【课后巩固建议】三部分。公式用 $...$/$$...$$，化学用 \\ce{...}。`;
 
@@ -474,34 +857,138 @@ export async function summarizeMistakesWithAI(db, { student, mistakes, subjectFi
 【错题明细（最新最多30道）】
 ${recentList.join('\n')}`;
 
-  const res = await runAiInteraction(db, {
-    systemInstruction,
-    textPrompt,
-    schema: MISTAKE_SUMMARY_SCHEMA,
-    thinkingLevel: 'minimal',
-    maxOutputTokens: 2200,
-    attemptTimeoutMs: 16000,
-    totalBudgetMs: 25500,
-  });
+  try {
+    const res = await runAiInteraction(db, {
+      systemInstruction,
+      textPrompt,
+      schema: MISTAKE_SUMMARY_SCHEMA,
+      thinkingLevel: 'minimal',
+      maxOutputTokens: 2200,
+      attemptTimeoutMs: 16000,
+      totalBudgetMs: 25500,
+    });
 
-  return {
-    parsed: res.json,
-    usedModel: res.usedModel,
-  };
+    return {
+      parsed: res.json,
+      usedModel: res.usedModel,
+    };
+  } catch (gemErr) {
+    const aiCfg = await getAiSettings(db);
+    if (aiCfg.deepseekEnabled) {
+      console.warn(`[AI fallback] Gemini summary failed: ${gemErr?.message || gemErr}, falling back to DeepSeek`);
+      const dsRes = await callDeepSeek(aiCfg, {
+        systemInstruction: `${systemInstruction}\n请输出严格合法的 JSON 对象。`,
+        textPrompt,
+        jsonMode: true,
+        maxTokens: 2200,
+        timeoutMs: 14000,
+      });
+      return {
+        parsed: dsRes.json,
+        usedModel: `${dsRes.usedModel}(Gemini回退)`,
+      };
+    }
+    throw gemErr;
+  }
 }
 
 export async function testAiConnection(db) {
   const start = Date.now();
-  const res = await runAiInteraction(db, {
-    textPrompt: '请简短回复“连接成功”四个字。',
-    thinkingLevel: 'minimal',
-    maxOutputTokens: 64,
-    attemptTimeoutMs: 12000,
-    totalBudgetMs: 24000,
-  });
+  const aiCfg = await getAiSettings(db);
+
+  const geminiPromise = aiCfg.apiKey
+    ? (async () => {
+        const t = Date.now();
+        const res = await runAiInteraction(db, {
+          textPrompt: '请简短回复“连接成功”四个字。',
+          thinkingLevel: 'minimal',
+          maxOutputTokens: 64,
+          attemptTimeoutMs: 11000,
+          totalBudgetMs: 20000,
+        });
+        return {
+          ok: true,
+          usedModel: res.usedModel,
+          latencyMs: Date.now() - t,
+          preview: res.text.slice(0, 40),
+        };
+      })()
+    : Promise.resolve({ ok: false, configured: false, error: '未配置 Gemini 密钥' });
+
+  const deepseekPromise = aiCfg.deepseekEnabled
+    ? (async () => {
+        const t = Date.now();
+        const [res, balance] = await Promise.all([
+          callDeepSeek(aiCfg, {
+            textPrompt: '请简短回复“连接成功”四个字。',
+            jsonMode: false,
+            maxTokens: 64,
+            timeoutMs: 12000,
+          }),
+          fetchDeepSeekBalance(aiCfg),
+        ]);
+        return {
+          ok: true,
+          configured: true,
+          enabled: true,
+          usedModel: res.usedModel,
+          latencyMs: Date.now() - t,
+          preview: res.text.slice(0, 40),
+          balance,
+        };
+      })()
+    : Promise.resolve({
+        ok: false,
+        configured: Boolean(aiCfg.deepseekApiKey),
+        enabled: aiCfg.deepseekEnabledFlag,
+        error: aiCfg.deepseekApiKey ? 'DeepSeek 未启用' : '未配置 DeepSeek 密钥',
+      });
+
+  const [gmSettled, dsSettled] = await Promise.allSettled([geminiPromise, deepseekPromise]);
+  const gemini =
+    gmSettled.status === 'fulfilled'
+      ? { configured: Boolean(aiCfg.apiKey), ...gmSettled.value }
+      : { configured: Boolean(aiCfg.apiKey), ok: false, error: gmSettled.reason?.message || 'Gemini 连接失败' };
+  const deepseek =
+    dsSettled.status === 'fulfilled'
+      ? dsSettled.value
+      : {
+          configured: Boolean(aiCfg.deepseekApiKey),
+          enabled: aiCfg.deepseekEnabledFlag,
+          ok: false,
+          error: dsSettled.reason?.message || 'DeepSeek 连接失败',
+        };
+
+  if (!gemini.ok && !deepseek.ok) {
+    const errs = [
+      deepseek.enabled ? `DeepSeek: ${deepseek.error}` : '',
+      gemini.configured ? `Gemini: ${gemini.error}` : '',
+    ]
+      .filter(Boolean)
+      .join('；');
+    throw new Error(errs || '尚未配置可用的 AI 密钥');
+  }
+
+  const balStr =
+    deepseek.balance?.totalBalance !== undefined && deepseek.balance?.totalBalance !== ''
+      ? `，余额 ${deepseek.balance.totalBalance} ${deepseek.balance.currency}`
+      : '';
+  const parts = [];
+  if (deepseek.ok) parts.push(`DeepSeek(${deepseek.usedModel}${balStr})`);
+  if (gemini.ok) parts.push(`Gemini(${gemini.usedModel})`);
+
+  let usedModel = parts.join(' + ');
+  if (gemini.ok && deepseek.enabled && !deepseek.ok) {
+    usedModel += '（DeepSeek 异常，已自动由 Gemini 兜底）';
+  } else if (deepseek.ok && gemini.configured && !gemini.ok) {
+    usedModel += '（Gemini 异常，纯文本已由 DeepSeek 接管）';
+  }
+
   return {
-    usedModel: res.usedModel,
+    usedModel,
     latencyMs: Date.now() - start,
-    preview: res.text.slice(0, 40),
+    preview: deepseek.ok && gemini.ok ? '双引擎连通正常' : deepseek.preview || gemini.preview || '连接成功',
+    gemini,
+    deepseek,
   };
 }

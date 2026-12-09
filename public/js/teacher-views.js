@@ -1363,14 +1363,14 @@ function renderTeacherSettings(main, ctx) {
         </div>
         <div class="grid-2">
           <div class="field">
-            <label>AI 渠道</label>
+            <label>视觉与总结主渠道（识图转换 / 错题总结 / 兜底）</label>
             <select id="set-ai-provider">
               <option value="gemini" ${s.aiProvider !== 'openai_compat' ? 'selected' : ''}>Google Gemini（免费层）</option>
-              <option value="openai_compat" ${s.aiProvider === 'openai_compat' ? 'selected' : ''}>OpenAI 兼容接口（千问/豆包/DeepSeek等）</option>
+              <option value="openai_compat" ${s.aiProvider === 'openai_compat' ? 'selected' : ''}>OpenAI 兼容接口（千问/豆包等）</option>
             </select>
           </div>
           <div class="field">
-            <label>模型名称</label>
+            <label>Gemini / 视觉模型名称</label>
             <input type="text" id="set-ai-model" value="${escapeHtml(s.aiModel || 'gemini-3.5-flash')}" />
           </div>
         </div>
@@ -1380,12 +1380,35 @@ function renderTeacherSettings(main, ctx) {
         </div>
         <div class="grid-2">
           <div class="field">
-            <label>API Key（${s.hasAiKey ? `已配置 ${escapeHtml(s.maskedAiKey)}` : '未配置'}，留空不改）</label>
+            <label>Gemini API Key（${s.hasAiKey ? `已配置 ${escapeHtml(s.maskedAiKey)}` : '未配置'}，留空不改）</label>
             <input type="password" id="set-ai-key" placeholder="输入新密钥替换..." />
           </div>
           <div class="field">
             <label>学生每日 AI 拍题限额</label>
             <input type="number" id="set-ai-limit" value="${s.dailyAiLimit || 15}" min="1" max="100" />
+          </div>
+        </div>
+        <div class="card-soft" style="margin:10px 0 12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+            <div style="font-weight:700;font-size:13.5px;">🧠 DeepSeek 解析引擎（错题解析与追问，余额耗尽自动切回 Gemini）</div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;margin:0;">
+              <input type="checkbox" id="set-ds-enabled" ${s.deepseekEnabled ? 'checked' : ''} />
+              启用 DeepSeek
+            </label>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label>DeepSeek 模型名称</label>
+              <input type="text" id="set-ds-model" value="${escapeHtml(s.deepseekModel || 'deepseek-chat')}" />
+            </div>
+            <div class="field">
+              <label>DeepSeek Base URL</label>
+              <input type="text" id="set-ds-baseurl" value="${escapeHtml(s.deepseekBaseUrl || 'https://api.deepseek.com')}" />
+            </div>
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label>DeepSeek API Key（${s.hasDeepseekKey ? `已配置 ${escapeHtml(s.maskedDeepseekKey)}` : '未配置'}，留空不改）</label>
+            <input type="password" id="set-ds-key" placeholder="输入 sk-... 密钥替换..." />
           </div>
         </div>
         <div class="action-row">
@@ -1457,6 +1480,10 @@ function renderTeacherSettings(main, ctx) {
           aiModel: main.querySelector('#set-ai-model').value.trim(),
           aiApiKey: main.querySelector('#set-ai-key').value.trim(),
           dailyAiLimit: Number(main.querySelector('#set-ai-limit').value || 15),
+          deepseekEnabled: main.querySelector('#set-ds-enabled').checked,
+          deepseekModel: main.querySelector('#set-ds-model').value.trim(),
+          deepseekBaseUrl: main.querySelector('#set-ds-baseurl').value.trim(),
+          deepseekApiKey: main.querySelector('#set-ds-key').value.trim(),
         },
       });
       toast('设置已保存', 'success');
@@ -1472,7 +1499,7 @@ function renderTeacherSettings(main, ctx) {
     btn.textContent = '测试中...';
     try {
       const res = await api('/api/teacher/ai-test', { method: 'POST' });
-      toast(`连通成功！模型：${res.usedModel}（${res.latencyMs}ms）`, 'success');
+      toast(`连通成功：${res.usedModel}（${res.latencyMs}ms）`, 'success');
     } catch (err) {
       toast(err.message, 'error');
     } finally {

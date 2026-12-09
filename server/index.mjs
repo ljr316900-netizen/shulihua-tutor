@@ -761,6 +761,8 @@ export async function handleHttpRequest(req, res) {
           'SELECT * FROM knowledge_points ORDER BY subject ASC, chapter ASC, importance DESC, id DESC'
         );
         const aiKey = (await getSetting(db, 'ai_api_key', '')) || process.env.GEMINI_API_KEY || '';
+        const deepseekKey = (await getSetting(db, 'deepseek_api_key', '')) || process.env.DEEPSEEK_API_KEY || '';
+        const deepseekEnabledSetting = await getSetting(db, 'deepseek_enabled', deepseekKey ? '1' : '0');
         const rawMistakes = await db.all(`
           SELECT m.*, s.name AS student_name, s.code AS student_code
           FROM student_mistakes m
@@ -804,6 +806,11 @@ export async function handleHttpRequest(req, res) {
             dailyAiLimit: Number(await getSetting(db, 'daily_ai_limit', '15')),
             hasAiKey: Boolean(aiKey),
             maskedAiKey: maskApiKey(aiKey),
+            deepseekEnabled: Boolean(deepseekKey) && deepseekEnabledSetting !== '0',
+            deepseekModel: await getSetting(db, 'deepseek_model', 'deepseek-chat'),
+            deepseekBaseUrl: await getSetting(db, 'deepseek_base_url', 'https://api.deepseek.com'),
+            hasDeepseekKey: Boolean(deepseekKey),
+            maskedDeepseekKey: maskApiKey(deepseekKey),
           },
           students,
           knowledgePoints,
@@ -1248,6 +1255,21 @@ export async function handleHttpRequest(req, res) {
         if (b.aiModel !== undefined) await setSetting(db, 'ai_model', b.aiModel.trim());
         if (b.dailyAiLimit !== undefined) await setSetting(db, 'daily_ai_limit', String(Math.max(1, Number(b.dailyAiLimit || 15))));
         if (b.aiApiKey !== undefined && b.aiApiKey !== '') await setSetting(db, 'ai_api_key', b.aiApiKey.trim());
+        if (b.deepseekEnabled !== undefined) {
+          await setSetting(db, 'deepseek_enabled', b.deepseekEnabled ? '1' : '0');
+        }
+        if (b.deepseekBaseUrl !== undefined && b.deepseekBaseUrl.trim() !== '') {
+          await setSetting(db, 'deepseek_base_url', b.deepseekBaseUrl.trim().replace(/\/+$/, ''));
+        }
+        if (b.deepseekModel !== undefined && b.deepseekModel.trim() !== '') {
+          await setSetting(db, 'deepseek_model', b.deepseekModel.trim());
+        }
+        if (b.deepseekApiKey !== undefined && b.deepseekApiKey.trim() !== '') {
+          await setSetting(db, 'deepseek_api_key', b.deepseekApiKey.trim());
+          if (b.deepseekEnabled === undefined) {
+            await setSetting(db, 'deepseek_enabled', '1');
+          }
+        }
         return sendJson(res, 200, { ok: true });
       }
 
@@ -1260,7 +1282,7 @@ export async function handleHttpRequest(req, res) {
         const backup = {
           version: 4,
           exportedAt: localDateTimeStr(),
-          settings: await db.all("SELECT key, value FROM settings WHERE key != 'ai_api_key'"),
+          settings: await db.all("SELECT key, value FROM settings WHERE key NOT IN ('ai_api_key', 'deepseek_api_key')"),
           students: await db.all('SELECT * FROM students'),
           knowledge_points: await db.all('SELECT * FROM knowledge_points'),
           student_mistakes: await db.all('SELECT * FROM student_mistakes'),
