@@ -1390,7 +1390,7 @@ function renderTeacherSettings(main, ctx) {
         </div>
         <div class="card-soft" style="margin:10px 0 12px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-            <div style="font-weight:700;font-size:13.5px;">🧠 DeepSeek 解析引擎（错题解析与追问，余额耗尽自动切回 Gemini）</div>
+            <div style="font-weight:700;font-size:13.5px;">🧠 DeepSeek 解析引擎（无图题解析与追问，带图题由 Gemini 看原图直解，余额耗尽自动切回 Gemini）</div>
             <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;margin:0;">
               <input type="checkbox" id="set-ds-enabled" ${s.deepseekEnabled ? 'checked' : ''} />
               启用 DeepSeek

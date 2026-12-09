@@ -463,6 +463,34 @@ export async function analyzeStudentMistake(db, { imageBase64, rawText, studentC
     let ocrRes = null;
     if (imageBase64) {
       ocrRes = await transcribeImageWithGemini(db, { imageBase64, rawText, studentCause });
+      if (ocrRes?.ocr?.has_diagram) {
+        const remaining = Math.max(10000, 26500 - (Date.now() - startedAt));
+        const diagramParts = [
+          `学生阶段：${studentGrade || '高中'}`,
+          '【重要提示】本题包含几何图/函数图像/电路或实验装置图等关键配图，请直接结合原图中的图形与标注作答，不要丢失图像信息，并确保两道变式题自洽且不依赖新配图。',
+        ];
+        if (ocrRes.ocr.transcribed_stem) diagramParts.push(`初步识别题干：\n${ocrRes.ocr.transcribed_stem}`);
+        if (ocrRes.ocr.handwriting_note) diagramParts.push(`手写痕迹：${ocrRes.ocr.handwriting_note}`);
+        if (rawText) diagramParts.push(`学生补充题目文字：${rawText}`);
+        if (studentCause) diagramParts.push(`学生自述卡壳点：${studentCause}`);
+        diagramParts.push('请直接结合原图输出完整的 JSON 解析与 2 道相似例题。');
+
+        const geminiRes = await runAiInteraction(db, {
+          systemInstruction,
+          imageBase64,
+          textPrompt: diagramParts.join('\n'),
+          schema: MISTAKE_SCHEMA,
+          thinkingLevel: 'minimal',
+          maxOutputTokens: 2600,
+          attemptTimeoutMs: Math.min(14000, remaining),
+          totalBudgetMs: remaining,
+        });
+        return {
+          parsed: validateMistakeJson(geminiRes.json, ocrRes.ocr),
+          usedModel: `${geminiRes.usedModel}(带图直解)`,
+          interactionId: geminiRes.interactionId,
+        };
+      }
     }
 
     const dsPromptParts = [`学生阶段：${studentGrade || '高中'}`];
@@ -683,6 +711,31 @@ export async function parseTeacherProblemWithAI(db, { rawText, imageBase64 }) {
     let ocrRes = null;
     if (imageBase64) {
       ocrRes = await transcribeImageWithGemini(db, { imageBase64, rawText });
+      if (ocrRes?.ocr?.has_diagram) {
+        const remaining = Math.max(10000, 25500 - (Date.now() - startedAt));
+        const diagramPrompt = [
+          '【重要提示】本题包含几何/图像/电路/实验配图，请直接结合原图信息拆解为三级锦囊母题 JSON。',
+          ocrRes.ocr.transcribed_stem ? `初步识别题干：\n${ocrRes.ocr.transcribed_stem}` : '',
+          rawText ? `补充文字：\n${rawText}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+        const geminiRes = await runAiInteraction(db, {
+          systemInstruction,
+          imageBase64,
+          textPrompt: diagramPrompt,
+          schema: TEACHER_PROBLEM_SCHEMA,
+          thinkingLevel: 'minimal',
+          maxOutputTokens: 1600,
+          attemptTimeoutMs: Math.min(14000, remaining),
+          totalBudgetMs: remaining,
+        });
+        return {
+          parsed: validateTeacherProblemJson(geminiRes.json, ocrRes.ocr),
+          usedModel: `${geminiRes.usedModel}(带图直解)`,
+        };
+      }
     }
     const dsPrompt = ocrRes
       ? `初步判断学科：${ocrRes.ocr.subject}\n【图片识别题干】\n${ocrRes.ocr.transcribed_stem}${rawText ? `\n\n补充文字：\n${rawText}` : ''}\n\n请拆解为三级锦囊母题 JSON。`
